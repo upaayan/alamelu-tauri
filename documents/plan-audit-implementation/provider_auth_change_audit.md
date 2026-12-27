@@ -378,3 +378,17 @@ The guide’s HTML is balanced and the four action rows each have two cells. `gi
 This verdict covers criteria 10–12 except the Windows window check against six threads and four folders and the two maintenance kit copies on Windows and WSL. Those await round 3. I did not use the relay or contact a provider.
 
 Verdict: PASS
+
+## Deployment Verification Audit Round 3
+
+Sudhir should find his existing threads and folders when the installed Windows app opens. Both maintenance kits should match the committed files.
+
+Deployment critic · gpt-6.3-astra, xhigh per the brief · Codex session `01a2b77c-915e-7813-8a09-0f070eaeb4fe`. I reviewed the new local evidence without using the relay or contacting a provider.
+
+- **10 · Closed.** `out.alpi179838288324406:1–7` identifies the installed executable and its responding “Alamelu Pi” window. The before and after counts in `out.alpi179838102217006:2` and `out.alpi179838285829239:5` agree on 6 threads, 0 archived, 4 folders and list mark `48f30aa396ea`. The count comes from the app’s catalogue. Its only differences were workspace and worktree timestamps. The other 26 protected files matched their original hashes (`finish.sh:9–27`, `out.alpi179838288324406:14–19`).
+- **11 · Closed.** I verified that `origin/main` contains the six agreed files in `06e40d3`. The archive hash matches `finish.sh:3`, and all 32 files match both the manifest and that commit. The laptop verified both destinations after copying, with zero mismatches, and the WSL stock 0.5.3 check passed (`out.alpi179838288324406:20–24`).
+- **Laptop changes.** The login, settings and model hashes stayed the same through the builder’s xAI check. The seven items moved to Trash match the staging and test paths listed beforehand, and pi still reported 1.9.0 (`out.alpi17983829104552:1–8,26–36`, `out.alpi17983829502871:1–8`). I found no unintended change to the app, its runtime or Sudhir’s data.
+
+No new findings. The short reply under criterion 8 still awaits Sudhir’s choice of Windows default model and falls outside this verdict.
+
+Verdict: PASS

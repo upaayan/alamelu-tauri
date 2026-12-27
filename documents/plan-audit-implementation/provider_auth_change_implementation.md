@@ -180,3 +180,17 @@ draft and could not send.
 **Records:** `REBUILD-PROTECTION.md`, `PI-UPGRADE-WINDOWS.md` and `AGENTS.md` updated; the repo-memory card on Pi versions replaced (new:
 `mem_cc250f51e351`, global like the old one); the Mac maintenance kit synced (2 of 32 files changed, its protection test: 8 tests, OK).
 The guide is `documents/provider_login_guide.html`.
+
+**The Windows window (27 Dec, 19:47 to 20:18):** the installed app opened at 19:47:06, window title "Alamelu Pi", still open and responding
+at 20:18. The list the app wrote itself after opening holds the same 6 threads, 0 archived, 4 folders, list mark `48f30aa396ea` before and
+after; only "last opened" and worktree times changed in it. The other 26 of the 27 files marked before the switch (logins, settings, models,
+every thread) are still identical. My own check script hung for 30 minutes because the command that starts the app waited for the app to
+end; the laptop answered again at 20:17. The app itself was fine throughout, and I left it open.
+
+- Test on `xai2` through the installed backend: "login rejected", like `xai` and `xai-i2o`. Login file unchanged. So all three xAI logins in
+  WSL need one Change Auth, as the guide says.
+- Kit copies in WSL and on Windows synced: 32 files each, all equal to the manifest. The adapter check from the WSL copy: PASS, stock 0.5.3.
+- My staging folder and temporary files on the laptop are in WSL's trash (`alpi-temp-20261227`); no relay objects of mine are left.
+
+**Still open, Sudhir's choice (criterion 8):** the Windows default model. `meta/muse-spark-1.3-contributor` no longer exists at Meta, so the one
+short reply follows with the model he picks.
