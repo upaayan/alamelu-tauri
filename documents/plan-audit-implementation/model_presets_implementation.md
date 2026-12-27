@@ -80,6 +80,7 @@ threads were idle, it was closed normally, and the unsent draft (8 characters) i
 **Seen on the way, not part of this work and not changed:** on the Mac, Sudhir's repo-memory extension for pi (`~/.pi/agent/extensions/repomem.ts`) writes its text, about 39,000 characters, into a thread every time
 pi starts for that thread (opening it after a start of the app, for example), hidden from view but part of what the model reads. My three openings today added three such entries to the thread that was open ("Update LLM Costs Dashboard", which has ten). It is so with every
 version of the app, and in pi on the command line. WSL doesn't have the extension. Put to Sudhir with a proposal.
+**Later the same evening, on his yes:** the extension adds the text once per thread, and that thread has one copy again (`repo-memories/documents/plan-audit-implementation/pi_context_once_*.md`).
 
 **Records:** `REBUILD-PROTECTION.md` (new section, last verified release); the guide `documents/provider_login_guide.html` has the part "Model presets" (wording corrected after D1-1 to D1-3); the repo-memory card on Alamelu Pi's versions replaced (new:
 `mem_87b44b45d804`, global like the old one; `memory_check`: OK); the maintenance kits on the Mac, in WSL and on Windows synced: 32 files each, one changed (`REBUILD-PROTECTION.md`), all equal to the manifest, and again after D1-4; the adapter check from the WSL copy: PASS, stock 0.5.3. My temporary files on the laptop are in
