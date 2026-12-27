@@ -1,0 +1,150 @@
+# Provider authentication and the Windows pi upgrade: implementation
+
+Builder: Claude (Opus 5.6), 27 Dec 2026. Criteria: `provider_auth_change_criteria.md`. Plan: `provider_auth_change_plan.md` (PASS in
+round 4, decision-model check 1 clean).
+
+## What was built (plan section in brackets)
+
+- **One helper [A].** `apps/desktop/electron/pi-auth-helper.ts` holds a small program that runs under pi's own Node, on the Mac or
+  inside WSL, loads the user's extensions, does one job (list, sign in, log out, test) and ends. The key travels only over its
+  stdin. `external-pi-auth-bridge.ts` starts it and passes pi's questions to the app's dialog; the in-process loader, the WSL
+  read-only probe and the pre-ModelRuntime route are gone. For WSL the program travels as base64, so no quote or backslash has to
+  survive `wsl.exe`.
+- **Connect, Change Auth, Test, Log out [B].** `settings-utils.tsx`, `settings-providers-section.tsx`, `provider-login-dialog.tsx`,
+  `ProviderLoginController` in `main.ts`. The separate key dialog and `setProviderApiKey` are gone. The dialog says "Cancelling…"
+  until pi has answered.
+- **Honest status [C].** `testProvider` in the helper and the supervisor; six fixed reasons; the result is tied to a salted mark of
+  the login.
+- **Running threads [D] and no silent model change [E].** `PiRpcDriver.applyLoginChange`, `configForReplacement`,
+  `checkedAgainstFile`; `SessionConfig.modelUnavailable`; the existing notice in `model-onboarding.ts`; drafts kept in
+  `app-store-composer.ts`.
+- **Closing pi safely [F].** `RpcClient.close()` waits for pi to end (kill after 16 s, no early kill of `wsl.exe` on Windows);
+  driver 18 s; `lib.rs` 20 s.
+
+Decisions made while building, all inside the plan:
+
+- The status code of the provider decides the reason before the words after it.
+- The mark of a login without a saved entry is taken from the provider's own part of `models.json`.
+- Compacting a thread, or changing its thinking level, is refused while its own model is unavailable, because pi would do both
+  with the other model.
+- A picker choice keeps a written message; a typed `/model` is still used up.
+- The provider list has a limit of 60 s. If it cannot be read after a login change the app says so and keeps the old list.
+- Test uses a provider's own `auto` model where it has one, and waits 120 s instead of 60 s. Reason: the first real press on Cursor
+  picked `claude-fable-5@300k` (none of Cursor's models has a price, so the pick by price was arbitrary) and gave up after 60 s although the login was good.
+- Quitting never takes less than the 2.5 s it took before. The first build quit in 0.2 s and lost what the app saves just after a
+  thread closes; two restart tests showed it.
+- `assertExistingLabSessionId` accepts a missing sessions folder. pi 1.9.0 creates that folder only with the first saved thread,
+  and three existing tests failed on it, also on the code from before this work. Both of Sudhir's machines have the folder.
+
+## Verification Round 1 (27 Dec 2026, this Mac, pi 1.9.0; and the Windows laptop's WSL)
+
+Final code, unless a line says otherwise.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Types, renderer, backend, upgrade gate, Rust | `pnpm run check:tauri` | exit 0; gate passed; `8 passed; 0 failed` (Rust). Run before the `auto` line; the gate was run again after it: passed |
+| Unit tests | `node --test apps/desktop/tests/unit/*.test.mjs` without `tauri-functional-smoke` and the next line's file | tests 66, pass 66, fail 0 |
+| Helper against the installed pi | `node --test apps/desktop/tests/unit/external-pi-auth-bridge.test.mjs` | tests 13, pass 13, fail 0 |
+| Thread driver, with the installed pi | `node --test test/*.test.mjs` in `packages/pi-rpc-driver` | tests 86, pass 86, fail 0 |
+| Core window tests, in three parts at once | `test:e2e:runner -- apps/desktop/tests/core --shard=n/3` | 33 + 24 + 25 passed, 9 skipped (as before), 1 failed: `new-thread-composer.spec.ts:205` |
+| That one test | the same file `:205 --repeat-each=2`, after the correction below | 2 passed |
+| Quit during a renewal, built backend | `quit.mjs` (scratch) | `quit took 3973 ms; saved login is the new one`; tokens in the app's messages: false; in 9 other files: 0 |
+
+Tests changed because of something other than this work:
+
+- `model-scope-toggle.spec.ts`: `gpt-4-turbo` is no longer in pi 1.9.0's catalogue; now `gpt-4.1-mini`.
+- `new-thread-composer.spec.ts:205` sends to OpenAI's real server with a made-up key and passed only if it looked before the refusal
+  arrived; that refusal is now accepted either way, any other error still fails.
+
+Comparison with the code from before this work (`git clone` of `3bda6cf`, same machine): `reopen-state`, `persistence:50` and
+`unread-state:53` failed there too (missing sessions folder, above); `navigation:15` and `sidebar-ordering:101` failed only on the
+first build (quit time, above). All five pass now.
+
+Real checks:
+
+- **Mac, one press of Test each, through the built backend with his own logins:** `xai-i2o` (subscription): working, `grok-4.6`,
+  1.9 s. `cursor` (key): first press, before the correction above: no answer in time after 60 s with `claude-fable-5@300k`; after
+  it: working, `auto`, 19 s. After each run: `settings.json` and `models.json` unchanged, logins that changed: none, pi thread files
+  12533 before and after.
+- **Mac, what Test would use for each of his logins** (listed, nothing sent): small models everywhere; none for `_xai2` and
+  `_xai2_hermes`, which have no provider.
+- **Windows, staged pi 1.9.0, adapter 0.5.3, Node 24.24.0, private agent folder with `!command` entries:** Cursor `auto`: tool turn
+  `read` → `PEACOCK-27`; compaction succeeded, summary 1351 characters, no tool text in it; after it the thread still knew the
+  word. Live login, settings and model files unchanged (hash before and after).
+- **Windows, default model:** pi opened `meta/muse-spark-1.3-contributor` and Meta answered `404 model_not_found`. Meta's own list for
+  that key (`GET /v1/models`, 200) has `muse-spark-1.3`, `-1.2`, `-1.1` and no contributor model. So the model is gone at Meta, not
+  broken by pi, and criterion 8's "one short reply from the default model" cannot be met until Sudhir picks another default.
+  Nothing was sent to another Meta model, because he has not approved that. **Open: his choice.**
+
+## After Implementation Audit Round 1 (27 Dec 2026)
+
+- **One rule for a thread's own model** (`recordedModels`, `checkedAgainstFile`): the last answer's model; the model chosen before it
+  counts only when pi reports a virtual model (`model.api` is `pi-virtual`).
+- **A refused or expired login never shows the provider's text** (`user-facing-errors.ts`): fixed sentence, no detail.
+- **Per-repository models:** a first Connect adds to the repository's own list; Test changes only the test field on screen.
+- **A picker choice clears only a typed `/model`.** Any other text stays, also when it starts with `/`.
+- The failed sign-in window is headed "<provider>: sign-in failed".
+- With no prices to compare, Test takes the first of the provider's models.
+
+## Verification Round 2 (27 Dec 2026, this Mac)
+
+| Check | Result |
+| --- | --- |
+| Type check; backend build with the upgrade gate | exit 0; exit 0 |
+| Unit tests (all but `tauri-functional-smoke` and the helper file) | tests 67, pass 67, fail 0 |
+| Helper against the installed pi | tests 13, pass 13, fail 0 |
+| Thread driver, with the new case "a thread last answered by another model does not slip back to the one chosen before it" | tests 87, pass 87, fail 0 |
+| `provider-settings.spec.ts`, with a draft that starts with `/`, and the new case "with per-repository models, Test and a first Connect leave the repository's own choices alone" | 11 passed, 1 skipped (as before) |
+| `new-thread-composer.spec.ts` "can start from Others", now against a local server, no-error check restored | 2 of 2 passed |
+| Core window tests, whole, in three parts | 34 + 25 + 25 = 84 passed, 9 skipped (as before), 0 failed |
+
+**Sign-ins the app offers on this Mac** (built backend, his own pi folder, listed only, nothing sent):
+
+- `xai2`: saved login `oauth`; subscription sign-in offered: yes; key: no
+- `xai-i2o`: saved login `oauth`; subscription sign-in offered: yes; key: no
+- `cursor`: saved login in the auth file; subscription sign-in: no; key offered: yes
+
+`settings.json` and `models.json` unchanged, logins that changed: none, pi thread files 12536 before and after.
+
+## After Implementation Audit Round 2 (27 Dec 2026)
+
+- 403 answers also lose the provider's text: one fixed sentence for used-up credit or a limit, one for refused access.
+- A status code counts only where providers and pi put it (at the start, in brackets, after "HTTP" or "status", in a `code` field).
+
+## Verification Round 3 (27 Dec 2026, this Mac)
+
+| Check | Result |
+| --- | --- |
+| Type check | exit 0 |
+| Unit tests, with your 403 cases, the 401-seconds case and a credit case | tests 68, pass 68, fail 0 |
+| Core window tests, whole, on this final code | 33 + 25 + 25 = 83 passed, 9 skipped (as before), 1 failed: `mentions-diff.spec.ts:14` |
+| That test, repeated 6 times on this code and 6 times on the code from before this work | 6 passed; 6 passed |
+
+That failure is a race in the test, in code this work does not touch: `use-mention-menu.tsx:94` puts the cursor behind an inserted
+mention one frame later, and the test had already selected all the text. The same test passed in both earlier full runs. The test now
+waits for that frame: the whole file, 4 times: 8 passed (35.7s).
+
+## Verification Round 4 (27 Dec 2026): what was missing from the record
+
+**Sign-ins offered by the staged pi 1.9.0 on the Windows laptop** (his two extension files, the 0.5.3 adapter, made-up logins, nothing
+sent): `xai2` sign-in yes; `xai-i2o` sign-in yes; `cursor` key yes; diagnostics `[]`; live login, settings and model files unchanged.
+Listed again through the installed app after the switch.
+
+**The unit test that uses his own logins through pi** (`tauri-functional-smoke.test.mjs`, one small message to Cursor `auto`): tests 2,
+pass 2, fail 0. So every unit test file has run on the final code: 68 + 13 + 2, all passed.
+
+**Which check proves which criterion**
+
+| Criterion | Evidence |
+| --- | --- |
+| 1 One main button | Window test "every provider has the same buttons, and Change Auth swaps a login without logging out": subscription only, key only, both, extension |
+| 2 Direct swap | The same test (key to key, cancel keeps the old one) and the helper test "swaps a key for a subscription and back, asking which one, with no log-out in between"; "a cancelled or refused sign-in keeps the old login" |
+| 3 xai2, xai-i2o, Cursor | Mac: Verification Round 2, through the built app. Windows: above |
+| 4 Honest status | Helper tests for a good key (200), a bad key (401), an over-limit key (429) and a busy provider (503), one message each; window test "Test sends one message only when pressed, and a changed login is not tested again until it is"; real: `xai-i2o` and `cursor`, Verification Round 1 |
+| 5 Running threads | Driver tests: nothing sent yet; used, also with a newly connected provider; in the middle of a reply |
+| 6 No silent change | Driver tests for a log-out in the app, outside the app, and a thread last answered by another model; window test "logging out a thread's provider keeps its model and the written message, and sends nothing" |
+| 7 pi unharmed | Helper tests compare the other login, `settings.json` and the sessions folder after every job; "closing a thread waits until pi has saved a subscription it is renewing"; the quit test with the built backend; refused logins never show the provider's text |
+| 8 Windows | Verification Round 1: versions, Cursor tool turn, Cursor compaction, unchanged files. **One part is open and is Sudhir's choice:** his default model there no longer exists at Meta, so the one short reply is made with the default he picks |
+| 9 Existing tests | Gate, 83 Rust-free unit and helper tests, 87 driver tests, 8 Rust tests, core window tests: Verification Rounds 1 to 4 |
+
+Criteria 10, 11 and 12 follow with the installation and have their own audit.

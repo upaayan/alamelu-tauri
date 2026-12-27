@@ -397,7 +397,11 @@ export async function submitComposer(
       store.finishRuntimeCommandExecution(sessionRef);
     }
     if (textInput) {
+      // Also in the state the message box is refilled from, or the unsent text would vanish from the screen.
       store.sessionState.composerDraftsBySession.set(key, textInput);
+      if (sameSession(store.selectedSessionRef(), sessionRef)) {
+        store.state = { ...store.state, composerDraft: textInput };
+      }
     }
     if (attachments.length > 0) {
       store.sessionState.composerAttachmentsBySession.set(key, cloneComposerAttachments(attachments));
@@ -435,13 +439,15 @@ export async function setSessionModel(
     }
 
     await store.driver.setSessionModel(sessionRef, { provider, modelId });
-    syncSessionConfig(store, key, { provider, modelId });
+    syncSessionConfig(store, key, { provider, modelId, modelUnavailable: false });
+    // A typed /model is used up by the pick; a message already written for this thread is not.
+    const keepDraft = !/^\s*\/model(\s|$)/.test(store.sessionState.composerDraftsBySession.get(key) ?? "");
     if (decision.verdict === "warn" && decision.reason) {
       // The switch is allowed, but the user still needs to know what might bite.
-      finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`);
+      finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`, keepDraft);
       return store.withError(new Error(decision.reason));
     }
-    return finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`);
+    return finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`, keepDraft);
   });
 }
 
@@ -598,6 +604,10 @@ function removeOptimisticQueuedUserMessage(
 }
 
 /** Eagerly merge config fields so finishComposerCommand sees them before the async sessionUpdated event arrives. */
+function sameSession(left: SessionRef | undefined, right: SessionRef): boolean {
+  return left?.workspaceId === right.workspaceId && left.sessionId === right.sessionId;
+}
+
 function syncSessionConfig(store: AppStoreInternals, key: string, patch: Partial<SessionConfig>): void {
   const current = store.sessionState.sessionConfigBySession.get(key) ?? {};
   store.sessionState.sessionConfigBySession.set(key, { ...current, ...patch });
@@ -624,7 +634,7 @@ async function runComposerCommand(
       provider: parsed.provider,
       modelId: parsed.modelId,
     });
-    syncSessionConfig(store, key, { provider: parsed.provider, modelId: parsed.modelId });
+    syncSessionConfig(store, key, { provider: parsed.provider, modelId: parsed.modelId, modelUnavailable: false });
     return finishComposerCommand(store, sessionRef, key, `Model set to ${parsed.provider}:${parsed.modelId}`);
   }
 
@@ -690,10 +700,11 @@ function finishComposerCommand(
   sessionRef: SessionRef,
   key: string,
   label?: string,
+  keepDraft = false,
 ): DesktopAppState {
   // The command text is used up, but a command sends no attachments: they stay, on screen and in the
   // saved file, for the next message (persistence.spec.ts expects them back after /status and a restart).
-  store.sessionState.composerDraftsBySession.delete(key);
+  if (!keepDraft) store.sessionState.composerDraftsBySession.delete(key);
   if (label) {
     appendLocalActivity(store, sessionRef, label);
   }
@@ -717,9 +728,13 @@ function finishComposerCommand(
           }
         : workspace,
     ),
-    composerDraft: "",
-    composerDraftSyncSource: "command",
-    composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
+    ...(keepDraft
+      ? {}
+      : {
+          composerDraft: "",
+          composerDraftSyncSource: "command" as const,
+          composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
+        }),
     lastError: undefined,
     revision: store.state.revision + 1,
   };

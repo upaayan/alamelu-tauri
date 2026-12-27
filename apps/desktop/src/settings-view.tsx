@@ -6,7 +6,7 @@ import { SettingsGeneralSection } from "./settings-general-section";
 import { SettingsModelsSection } from "./settings-models-section";
 import { SettingsNotificationsSection } from "./settings-notifications-section";
 import { SettingsProvidersSection } from "./settings-providers-section";
-import { type SettingsSection, sectionTitle, sectionDescription } from "./settings-utils";
+import { type ProviderActions, type SettingsSection, sectionTitle, sectionDescription } from "./settings-utils";
 
 export type { SettingsSection } from "./settings-utils";
 
@@ -28,10 +28,8 @@ interface SettingsViewProps {
   readonly onToggleSkillCommands: (enabled: boolean) => void;
   readonly onToggleAutoCompaction: (enabled: boolean) => void;
   readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
-  readonly onLoginProvider: (providerId: string) => void;
-  readonly onLogoutProvider: (providerId: string) => void;
-  readonly onSetProviderApiKey: (providerId: string, apiKey: string) => Promise<string | undefined>;
-  readonly onRemoveProviderApiKey: (providerId: string) => Promise<string | undefined>;
+  readonly testingProviderIds: ReadonlySet<string>;
+  readonly providerActions: ProviderActions;
   readonly onSetNotificationPreferences: (preferences: Partial<NotificationPreferences>) => void;
   readonly onSetIntegratedTerminalShell: (shellPath: string) => void;
   readonly onRequestNotificationPermission: () => void;
@@ -58,10 +56,8 @@ export function SettingsView({
   onToggleSkillCommands,
   onToggleAutoCompaction,
   onSetScopedModelPatterns,
-  onLoginProvider,
-  onLogoutProvider,
-  onSetProviderApiKey,
-  onRemoveProviderApiKey,
+  testingProviderIds,
+  providerActions,
   onSetNotificationPreferences,
   onSetIntegratedTerminalShell,
   onRequestNotificationPermission,
@@ -120,10 +116,8 @@ export function SettingsView({
             <SettingsProvidersSection
               runtime={runtime}
               pendingProviderLoginProviderId={pendingProviderLoginProviderId}
-              onLoginProvider={onLoginProvider}
-              onLogoutProvider={onLogoutProvider}
-              onSetProviderApiKey={onSetProviderApiKey}
-              onRemoveProviderApiKey={onRemoveProviderApiKey}
+              testingProviderIds={testingProviderIds}
+              providerActions={providerActions}
             />
           ) : null}
 

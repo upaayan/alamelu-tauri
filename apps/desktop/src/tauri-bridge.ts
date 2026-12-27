@@ -138,8 +138,7 @@ export async function installTauriBridge(): Promise<void> {
     cancelProviderLogin: (requestId) => backend(desktopIpc.providerLoginCancel, requestId),
     logoutProvider: (workspaceId, providerId) =>
       backend(desktopIpc.logoutProvider, workspaceId, providerId),
-    setProviderApiKey: (workspaceId, providerId, apiKey) =>
-      backend(desktopIpc.setProviderApiKey, workspaceId, providerId, apiKey),
+    testProvider: (providerId) => backend(desktopIpc.testProvider, providerId),
     setEnableSkillCommands: (workspaceId, enabled) =>
       backend(desktopIpc.setEnableSkillCommands, workspaceId, enabled),
     setAutoCompaction: (workspaceId, enabled) =>

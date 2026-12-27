@@ -23,8 +23,16 @@ export interface RpcTransport {
   readonly stdin: Writable;
   readonly stdout: Readable;
   readonly stderr?: Readable;
+  /** Resolves when the child process has ended. */
+  readonly exited?: Promise<void>;
   kill(signal?: NodeJS.Signals): void;
 }
+
+/**
+ * How long a closing pi may take. pi gives a subscription renewal 15 s, and the old refresh token is already
+ * spent while it waits: killing pi before it saved the new one loses the login (measured 27 Dec 2026).
+ */
+export const RPC_CLOSE_KILL_DELAY_MS = 16_000;
 
 export interface RpcClientOptions {
   readonly defaultTimeoutMs?: number;
@@ -51,8 +59,9 @@ export class RpcClient {
   private readonly pending = new Map<string, PendingCommand>();
   private readonly listeners = new Set<RpcEventListener>();
   private closed = false;
-  private cleanupStarted = false;
   private closeKillTimer: NodeJS.Timeout | undefined;
+  private closing: Promise<void> | undefined;
+  private finishClosing: (() => void) | undefined;
   private readonly defaultTimeoutMs: number;
   private readonly closeKillDelayMs: number;
 
@@ -61,10 +70,10 @@ export class RpcClient {
     options: RpcClientOptions = {},
   ) {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 30_000;
-    this.closeKillDelayMs = options.closeKillDelayMs ?? 2_000;
+    this.closeKillDelayMs = options.closeKillDelayMs ?? RPC_CLOSE_KILL_DELAY_MS;
     this.transport.stdout.on("data", (chunk: string | Buffer) => this.handleStdout(chunk));
     this.transport.stdout.on("end", () => {
-      if (this.closeKillTimer) clearTimeout(this.closeKillTimer);
+      if (!this.transport.exited) this.finishClosing?.();
       this.closed = true;
       this.emitEvent({ type: "rpc_transport_closed", reason: "stdout_end" });
       this.rejectAll(new Error("RPC stdout ended"));
@@ -114,13 +123,25 @@ export class RpcClient {
     });
   }
 
-  close(): void {
-    if (this.cleanupStarted) return;
-    this.cleanupStarted = true;
+  /** Asks pi to finish and resolves when it has ended; it is killed only if it outlives the delay. */
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
+    this.closing = new Promise((resolve) => {
+      this.finishClosing = () => {
+        if (this.closeKillTimer) clearTimeout(this.closeKillTimer);
+        resolve();
+      };
+    });
     this.rejectAll(new Error("RPC client closed"));
+    void this.transport.exited?.then(() => this.finishClosing?.());
+    this.closeKillTimer = setTimeout(() => {
+      this.transport.kill("SIGKILL");
+      this.finishClosing?.();
+    }, this.closeKillDelayMs);
+    this.transport.stdin.end();
     this.transport.kill("SIGTERM");
-    this.closeKillTimer = setTimeout(() => this.transport.kill("SIGKILL"), this.closeKillDelayMs);
+    return this.closing;
   }
 
   private handleStdout(chunk: string | Buffer): void {
@@ -282,10 +303,18 @@ export function spawnPiRpcClient(options: SpawnPiRpcOptions): RpcClient {
     stdio: ["pipe", "pipe", "pipe"],
   });
 
+  // A write to a pi that just ended is reported through its own callback; without a listener the same
+  // error would also be thrown at the whole backend.
+  child.stdin.on("error", () => undefined);
+
   const transport: RpcTransport = {
     stdin: child.stdin,
     stdout: child.stdout,
     stderr: child.stderr,
+    exited: new Promise((resolve) => {
+      child.once("exit", () => resolve());
+      child.once("error", () => resolve());
+    }),
     kill: (signal) => killProcessGroup(child, signal),
   };
 
@@ -378,6 +407,8 @@ export function buildPiRpcPathEnv(requestedPiBin: string, resolvedPiBin: string,
 function killProcessGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals | undefined): void {
   const pid = child.pid;
   if (!pid) return;
+  // Windows has no SIGTERM: Node would end wsl.exe at once, and pi with it. There, closed input asks pi to finish.
+  if (process.platform === "win32" && signal === "SIGTERM") return;
   try {
     process.kill(-pid, signal);
   } catch {

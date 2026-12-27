@@ -33,6 +33,11 @@ import { unsupportedRpcDesktopOperation } from "./desktop-driver";
 import { ExternalPiRuntimeSupervisor } from "./external-pi-runtime-supervisor";
 import { summarizeThreadTitleFromPrompt } from "./thread-title-summary";
 
+/** Longer than one pi child may take to close (RPC_CLOSE_KILL_DELAY_MS), shorter than lib.rs waits for this backend. */
+const SHUTDOWN_WAIT_MS = 18_000;
+/** Closing a thread also saves its messages and the window state a moment later; quitting sooner loses them. */
+const LAST_SAVES_WAIT_MS = 2_500;
+
 export interface RpcDesktopDriverOptions extends PiRpcDriverOptions {
   readonly catalogFilePath: string;
 }
@@ -50,7 +55,7 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
   readonly supportsCompact = true;
   readonly supportsQueueEditing = false;
   readonly supportsSkillToggles = false;
-  readonly runtimeSupervisor: DesktopRuntimeSupervisor;
+  readonly runtimeSupervisor: ExternalPiRuntimeSupervisor;
 
   constructor(private readonly options: RpcDesktopDriverOptions) {
     this.paths = validateLabPaths(options);
@@ -179,13 +184,27 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
     this.openSessions.delete(sessionKey(sessionRef));
   }
 
+  /** Lets pi finish, for example saving a login it is just renewing, and the app its own last saves. */
   async shutdown(): Promise<void> {
     const refs = [...this.openSessions.values()];
-    await Promise.allSettled(refs.map((ref) => this.closeSession(ref)));
     this.openSessions.clear();
-    if (refs.length > 0) {
-      await waitForRpcCloseFallback();
-    }
+    let deadline: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled([
+        ...refs.map((ref) => this.closeSession(ref)),
+        this.rpc.waitForClosedClients(),
+        this.runtimeSupervisor.shutdown(),
+        ...(refs.length > 0 ? [new Promise((resolve) => setTimeout(resolve, LAST_SAVES_WAIT_MS))] : []),
+      ]),
+      new Promise((resolve) => {
+        deadline = setTimeout(resolve, SHUTDOWN_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
+  }
+
+  applyLoginChange(change: { readonly providerId: string; readonly loggedOut: boolean }): Promise<void> {
+    return this.rpc.applyLoginChange(change);
   }
 
   listWorkspaces() {
@@ -321,16 +340,16 @@ class RpcDesktopRuntimeSupervisor implements DesktopRuntimeSupervisor {
     };
   }
 
-  login(_workspace: WorkspaceRef, _providerId: string, _callbacks: RuntimeLoginCallbacks): Promise<RuntimeSnapshot> {
+  login(_providerId: string, _callbacks: RuntimeLoginCallbacks): Promise<{ readonly firstLogin: boolean }> {
     return Promise.reject(unsupportedRpcDesktopOperation("runtime login"));
   }
 
-  logout(_workspace: WorkspaceRef, _providerId: string): Promise<RuntimeSnapshot> {
+  logout(_providerId: string): Promise<void> {
     return Promise.reject(unsupportedRpcDesktopOperation("runtime logout"));
   }
 
-  setProviderApiKey(_workspace: WorkspaceRef, _providerId: string, _apiKey: string): Promise<RuntimeSnapshot> {
-    return Promise.reject(unsupportedRpcDesktopOperation("runtime setProviderApiKey"));
+  testProvider(_providerId: string): Promise<undefined> {
+    return Promise.reject(unsupportedRpcDesktopOperation("runtime testProvider"));
   }
 
   async setDefaultModel(workspace: WorkspaceRef, selection: { readonly provider: string; readonly modelId: string }): Promise<RuntimeSnapshot> {
@@ -440,10 +459,6 @@ function isClosedRpcCommandError(error: unknown): boolean {
 
 function nowIso(): string {
   return new Date().toISOString();
-}
-
-function waitForRpcCloseFallback(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 2_500));
 }
 
 export function createRpcDesktopDriver(options: RpcDesktopDriverOptions): RpcDesktopDriver {

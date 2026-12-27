@@ -219,6 +219,7 @@ export default function App() {
   const [startingThread, setStartingThread] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [providerLoginState, setProviderLoginState] = useState<ProviderLoginState>({ status: "idle" });
+  const [testingProviderIds, setTestingProviderIds] = useState<ReadonlySet<string>>(new Set());
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
   const [notificationPermissionStatus, setNotificationPermissionStatus] =
     useState<DesktopNotificationPermissionStatus>("unknown");
@@ -542,6 +543,7 @@ export default function App() {
   const selectedSessionModelOnboarding = deriveModelOnboardingState(selectedModelRuntime, {
     provider: resolvedSessionProvider,
     modelId: resolvedSessionModelId,
+    unavailable: selectedSession?.config?.modelUnavailable === true,
   });
   const newThreadModelOnboarding = deriveModelOnboardingState(newThreadRuntime, {
     provider: resolvedNewThreadProvider,
@@ -1909,24 +1911,19 @@ export default function App() {
     void updateSnapshot(api, setSnapshot, () => api.logoutProvider(settingsWorkspace.id, providerId));
   };
 
-  const handleSetProviderApiKey = async (providerId: string, apiKey: string): Promise<string | undefined> => {
-    if (!api || !settingsWorkspace) {
-      return "Select a workspace first.";
+  const handleTestProvider = (providerId: string) => {
+    if (!api) {
+      return;
     }
-    const state = await updateSnapshot(api, setSnapshot, () =>
-      api.setProviderApiKey(settingsWorkspace.id, providerId, apiKey),
-    );
-    return state.lastError;
-  };
-
-  const handleRemoveProviderApiKey = async (providerId: string): Promise<string | undefined> => {
-    if (!api || !settingsWorkspace) {
-      return "Select a workspace first.";
-    }
-    const state = await updateSnapshot(api, setSnapshot, () =>
-      api.logoutProvider(settingsWorkspace.id, providerId),
-    );
-    return state.lastError;
+    const setTesting = (testing: boolean) =>
+      setTestingProviderIds((current) => {
+        const next = new Set(current);
+        if (testing) next.add(providerId);
+        else next.delete(providerId);
+        return next;
+      });
+    setTesting(true);
+    void updateSnapshot(api, setSnapshot, () => api.testProvider(providerId)).finally(() => setTesting(false));
   };
 
   const handleToggleSkill = (filePath: string, enabled: boolean) => {
@@ -2268,6 +2265,7 @@ export default function App() {
           navItems={settingsNav}
           onBack={() => setActiveView("threads")}
           onSelectNav={(section) => setSettingsSection(section as SettingsSection)}
+          {...(settingsSection === "providers" && snapshot.lastError ? { lastError: snapshot.lastError } : {})}
           testId="settings-surface"
           title="Settings"
         >
@@ -2300,10 +2298,8 @@ export default function App() {
             themeMode={themeMode}
             enableTransparency={snapshot.enableTransparency}
             pendingProviderLoginProviderId={pendingProviderLoginProviderId}
-            onLoginProvider={handleLoginProvider}
-            onLogoutProvider={handleLogoutProvider}
-            onSetProviderApiKey={handleSetProviderApiKey}
-            onRemoveProviderApiKey={handleRemoveProviderApiKey}
+            testingProviderIds={testingProviderIds}
+            providerActions={{ onLogin: handleLoginProvider, onLogout: handleLogoutProvider, onTest: handleTestProvider }}
             onSetModelSettingsScopeMode={handleSetModelSettingsScopeMode}
             onSetDefaultModel={handleSetDefaultModel}
             onSetNotificationPreferences={handleSetNotificationPreferences}

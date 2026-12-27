@@ -79,7 +79,7 @@ export type ParsedComposerCommand =
 const INCOMPLETE_COMMAND_MESSAGES: Readonly<Record<string, string>> = {
   "/compact": "Add optional instructions after /compact or send it directly from the slash menu.",
   "/login": "Choose a provider from the slash menu before sending /login.",
-  "/logout": "Choose a connected provider from the slash menu before sending /logout.",
+  "/logout": "Choose a provider from the slash menu before sending /logout.",
   "/model": "Choose a provider and model from the slash menu before sending /model.",
   "/name": "Add a thread title after /name.",
   "/scoped-models": "Open Enabled models from the slash menu or Settings.",
@@ -502,7 +502,7 @@ function buildSlashSearchAliases(command: ComposerSlashCommand): readonly string
 
 function describeProvider(provider: RuntimeProviderRecord): string {
   if (provider.authSource === "oauth") {
-    return "OAuth connected";
+    return "Saved subscription";
   }
   if (provider.authSource === "auth_file") {
     return "Saved API key";
@@ -514,7 +514,7 @@ function describeProvider(provider: RuntimeProviderRecord): string {
     return "Configured externally";
   }
   if (provider.oauthSupported) {
-    return "OAuth available";
+    return "Subscription available";
   }
   if (provider.apiKeySetupSupported) {
     return "Needs API key";

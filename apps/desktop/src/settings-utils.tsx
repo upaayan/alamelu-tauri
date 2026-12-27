@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import type { RuntimeSettingsSnapshot, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
+import type {
+  RuntimeAuthFailure,
+  RuntimeProviderTest,
+  RuntimeSettingsSnapshot,
+  RuntimeSnapshot,
+} from "@alamelu-pi/session-driver/runtime-types";
 
 export type SettingsSection = "appearance" | "general" | "providers" | "models" | "notifications";
 
@@ -132,38 +137,41 @@ export function SettingsInfoRow({ label, value }: { readonly label: string; read
   );
 }
 
+export interface ProviderActions {
+  /** Connect, or replace the saved login; pi asks for a subscription or a key. */
+  readonly onLogin: (providerId: string) => void;
+  readonly onLogout: (providerId: string) => void;
+  /** Sends one short real message. */
+  readonly onTest: (providerId: string) => void;
+}
+
 export function ProviderRow({
   provider,
   pendingLogin,
-  onLoginProvider,
-  onLogoutProvider,
-  onConfigureApiKey,
+  testing,
+  actions,
 }: {
   readonly provider: RuntimeSnapshot["providers"][number];
-  readonly pendingLogin?: boolean;
-  readonly onLoginProvider: (providerId: string) => void;
-  readonly onLogoutProvider: (providerId: string) => void;
-  readonly onConfigureApiKey: (provider: RuntimeSnapshot["providers"][number]) => void;
+  readonly pendingLogin: boolean;
+  readonly testing: boolean;
+  readonly actions: ProviderActions;
 }) {
-  const actions = pendingLogin
-    ? [{ disabled: true, label: "Signing in..." }]
-    : resolveProviderActions(provider, onLoginProvider, onLogoutProvider, onConfigureApiKey);
   return (
     <div className="settings-row">
       <div className="settings-row__label">
         <div className="settings-row__title">{provider.name}</div>
-        <div className="settings-row__description">{describeProviderStatus(provider)}</div>
+        <div className="settings-row__description">{testing ? "Testing with one short message…" : describeProviderStatus(provider)}</div>
       </div>
       <div className="settings-row__control settings-row__actions">
-        {actions.map((action) => (
+        {resolveProviderButtons(provider, pendingLogin, testing, actions).map((button) => (
           <button
-            key={action.label}
+            key={button.label}
             className="button button--secondary"
-            disabled={action.disabled}
+            disabled={button.onClick === undefined}
             type="button"
-            onClick={action.onClick}
+            onClick={button.onClick}
           >
-            {action.label}
+            {button.label}
           </button>
         ))}
       </div>
@@ -171,83 +179,63 @@ export function ProviderRow({
   );
 }
 
+const TEST_FAILURES: Record<RuntimeAuthFailure, string> = {
+  rejected: "login rejected",
+  limit: "limit or credit used up",
+  model: "model not available on this login",
+  timeout: "no answer in time",
+  network: "provider could not be reached or is too busy",
+  other: "the provider returned an error",
+};
+
+function describeTest(test: RuntimeProviderTest | undefined, untested: string): string {
+  if (!test) return untested;
+  if (!test.working) {
+    return test.reason === "model" && test.model
+      ? `not working: ${test.model} is not available on this login`
+      : `not working: ${TEST_FAILURES[test.reason ?? "other"]}`;
+  }
+  const at = new Date(test.testedAt);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const today = at.toDateString() === new Date().toDateString();
+  return `working, tested ${today ? "" : `${at.toLocaleDateString([], { day: "numeric", month: "short" })} `}${time}`;
+}
+
 function describeProviderStatus(provider: RuntimeSnapshot["providers"][number]): string {
   switch (provider.authSource) {
     case "oauth":
-      return "OAuth · connected";
+      return `Subscription · ${describeTest(provider.test, "saved, not tested")}`;
     case "auth_file":
-      return "API key · connected";
+      return `API key · ${describeTest(provider.test, "saved, not tested")}`;
     case "env":
-      return "Environment variable · connected";
+      return `Environment variable · ${describeTest(provider.test, "not tested")}`;
     case "external":
-      return provider.hasAuth ? "Configured externally · connected" : "Configure externally";
+      return provider.hasAuth ? `Configured externally · ${describeTest(provider.test, "not tested")}` : "Not set up";
     default:
       if (provider.oauthSupported && provider.apiKeySetupSupported) {
         return "Subscription or API key";
       }
       if (provider.oauthSupported) {
-        return "OAuth";
+        return "Subscription";
       }
-      if (provider.apiKeySetupSupported) {
-        return "API key";
-      }
-      return provider.authType === "api_key" ? "API key" : "Built in";
+      return provider.apiKeySetupSupported ? "API key" : "Not set up";
   }
 }
 
-function resolveProviderActions(
+/** The same buttons for every provider. One without an action is shown disabled. */
+function resolveProviderButtons(
   provider: RuntimeSnapshot["providers"][number],
-  onLoginProvider: (providerId: string) => void,
-  onLogoutProvider: (providerId: string) => void,
-  onConfigureApiKey: (provider: RuntimeSnapshot["providers"][number]) => void,
-): readonly {
-  readonly disabled: boolean;
-  readonly label: string;
-  readonly onClick?: () => void;
-}[] {
-  if (provider.authSource === "oauth") {
-    return [{
-      disabled: false,
-      label: "Logout",
-      onClick: () => onLogoutProvider(provider.id),
-    }];
-  }
-
-  if (provider.authSource === "none") {
-    const actions = [] as {
-      disabled: boolean;
-      label: string;
-      onClick?: () => void;
-    }[];
-    if (provider.oauthSupported) {
-      actions.push({
-        disabled: false,
-        label: provider.apiKeySetupSupported ? "Use subscription" : "Login",
-        onClick: () => onLoginProvider(provider.id),
-      });
-    }
-    if (provider.apiKeySetupSupported) {
-      actions.push({
-        disabled: false,
-        label: "Set API key",
-        onClick: () => onConfigureApiKey(provider),
-      });
-    }
-    if (actions.length > 0) {
-      return actions;
-    }
-  }
-
-  if (provider.apiKeySetupSupported && provider.authSource === "auth_file") {
-    return [{
-      disabled: false,
-      label: "Manage",
-      onClick: () => onConfigureApiKey(provider),
-    }];
-  }
-
-  return [{
-    disabled: true,
-    label: provider.authSource === "env" || provider.authSource === "external" ? "Managed externally" : "Configure externally",
-  }];
+  pendingLogin: boolean,
+  testing: boolean,
+  actions: ProviderActions,
+): readonly { readonly label: string; readonly onClick?: () => void }[] {
+  if (pendingLogin) return [{ label: "Signing in..." }];
+  const saved = provider.authSource === "oauth" || provider.authSource === "auth_file";
+  const offersLogin = provider.oauthSupported || provider.apiKeySetupSupported;
+  if (!provider.hasAuth && !offersLogin) return [{ label: "Set up outside the app" }];
+  return [
+    ...(provider.hasAuth ? [testing ? { label: "Testing..." } : { label: "Test", onClick: () => actions.onTest(provider.id) }] : []),
+    ...(offersLogin ? [{ label: saved ? "Change Auth" : "Connect", onClick: () => actions.onLogin(provider.id) }] : []),
+    ...(saved ? [{ label: "Log out", onClick: () => actions.onLogout(provider.id) }] : []),
+  ];
 }

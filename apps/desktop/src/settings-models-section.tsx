@@ -116,7 +116,7 @@ export function SettingsModelsSection({
           ) : (
             <span className="settings-hint">
               {availableModels.length === 0
-                ? "No connected models available yet."
+                ? "No models available yet."
                 : "No available models are currently enabled."}
             </span>
           )}

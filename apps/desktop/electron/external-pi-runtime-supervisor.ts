@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -11,10 +12,12 @@ import {
 import type { WorkspaceRef } from "@alamelu-pi/session-driver";
 import type {
   ModelSettingsSnapshot,
+  RuntimeAuthFailure,
   RuntimeExtensionRecord,
   RuntimeLoginCallbacks,
   RuntimeModelRecord,
   RuntimeProviderRecord,
+  RuntimeProviderTest,
   RuntimeSettingsSnapshot,
   RuntimeSkillRecord,
   RuntimeSnapshot,
@@ -22,10 +25,10 @@ import type {
 import type { DesktopRuntimeSupervisor } from "./desktop-driver";
 import { unsupportedRpcDesktopOperation } from "./desktop-driver";
 import {
+  EMPTY_PI_AUTH_SNAPSHOT,
+  ExternalPiAuth,
+  type ExternalPiAuthSnapshot,
   type ExternalPiAuthStatus,
-  ExternalPiAuthBridge,
-  createUnavailableExternalPiAuthBridge,
-  loadExternalPiAuthBridge,
 } from "./external-pi-auth-bridge";
 import { parsePiListModels } from "./external-pi-model-parser";
 
@@ -45,8 +48,24 @@ function isPlainModelId(pattern: string): boolean {
   return pattern.includes("/") && !/[*?[]/.test(pattern) && !PI_THINKING_SUFFIX.test(pattern);
 }
 
+const LOGIN_FAILURES: Record<RuntimeAuthFailure, string> = {
+  rejected: "The provider did not accept this login.",
+  limit: "The provider says a limit is reached.",
+  model: "The provider did not accept this login.",
+  timeout: "The provider did not answer in time.",
+  network: "The provider could not be reached.",
+  other: "The sign-in did not finish.",
+};
+
 export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
   private listModelsInFlight: Promise<string> | undefined;
+  private authInFlight: Promise<ExternalPiAuthSnapshot> | undefined;
+  private lastAuth: ExternalPiAuthSnapshot | undefined;
+  private authOutOfDate = false;
+  /** Results of pressed tests, only for as long as the app runs and the login stays the same. */
+  private readonly tests = new Map<string, { readonly result: RuntimeProviderTest; readonly fingerprint: string | undefined }>();
+  private readonly loginChanges = new Map<string, number>();
+  private piAuth: ExternalPiAuth | undefined;
 
   constructor(private readonly options: ExternalPiRuntimeSupervisorOptions) {}
 
@@ -82,32 +101,63 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
     return modelSettingsFromRecord(globalSettings);
   }
 
-  async login(workspace: WorkspaceRef, providerId: string, callbacks: RuntimeLoginCallbacks): Promise<RuntimeSnapshot> {
-    const authBridge = await this.authBridge();
-    if (!authBridge.getOAuthProviders().some((provider) => provider.id === providerId)) {
-      throw new Error(`Pi does not offer subscription login for provider: ${providerId}`);
+  async login(providerId: string, callbacks: RuntimeLoginCallbacks): Promise<{ readonly firstLogin: boolean }> {
+    const known = this.lastAuth && !this.authOutOfDate ? this.lastAuth : await this.auth().snapshot();
+    const provider = known.providers.find((entry) => entry.id === providerId);
+    const methods = [
+      ...(provider?.oauthName ? [{ id: "oauth", label: "Subscription" }] : []),
+      ...(provider?.apiKeySetupSupported ? [{ id: "api_key", label: "API key" }] : []),
+    ];
+    const chosen = methods.length > 1
+      ? await callbacks.onSelect?.({ message: "How do you want to connect?", options: methods })
+      : methods[0]?.id;
+    if (methods.length === 0) throw new Error(`Pi offers no sign-in for ${provider?.name ?? providerId}.`);
+    if (!chosen) throw new Error("Login cancelled.");
+    const result = await this.auth().login(providerId, chosen === "oauth" ? "oauth" : "api_key", callbacks);
+    if (result.outcome === "cancelled") throw new Error("Login cancelled.");
+    const hadLogin = known.credentials.some((credential) => credential.providerId === providerId);
+    if (result.outcome !== "saved") {
+      const reason = LOGIN_FAILURES[result.outcome === "failed" ? result.reason : "other"];
+      throw new Error(hadLogin ? `${reason} Your earlier login is unchanged.` : reason);
     }
-    await authBridge.login(providerId, callbacks);
-    return this.buildSnapshot(workspace);
+    this.forgetTest(providerId);
+    return { firstLogin: !hadLogin };
   }
 
-  async logout(workspace: WorkspaceRef, providerId: string): Promise<RuntimeSnapshot> {
-    const authBridge = await this.authBridge();
-    await authBridge.logout(providerId);
-    return this.buildSnapshot(workspace);
+  async logout(providerId: string): Promise<void> {
+    const result = await this.auth().logout(providerId);
+    if (result.outcome !== "saved") throw new Error("Pi could not log out. The login is unchanged.");
+    this.forgetTest(providerId);
   }
 
-  async setProviderApiKey(workspace: WorkspaceRef, providerId: string, apiKey: string): Promise<RuntimeSnapshot> {
-    const trimmedApiKey = apiKey.trim();
-    if (!trimmedApiKey) {
-      throw new Error("API key cannot be empty.");
-    }
-    const authBridge = await this.authBridge();
-    if (!authBridge.supportsApiKey(providerId)) {
-      throw new Error(`Pi does not offer API-key setup for provider: ${providerId}`);
-    }
-    await authBridge.setApiKey(providerId, trimmedApiKey);
-    return this.buildSnapshot(workspace);
+  async testProvider(providerId: string): Promise<RuntimeProviderTest | undefined> {
+    const changesBefore = this.loginChanges.get(providerId) ?? 0;
+    this.tests.delete(providerId);
+    const answer = await this.auth().test(providerId);
+    if (answer.outcome !== "working" && answer.outcome !== "failed") return undefined;
+    if ((this.loginChanges.get(providerId) ?? 0) !== changesBefore) return undefined;
+    const result: RuntimeProviderTest = {
+      working: answer.outcome === "working",
+      testedAt: new Date().toISOString(),
+      ...(answer.outcome === "failed" ? { reason: answer.reason } : {}),
+      ...(answer.model ? { model: answer.model } : {}),
+    };
+    this.tests.set(providerId, { result, fingerprint: answer.fingerprint });
+    return result;
+  }
+
+  /** Stops sign-ins and tests still running and waits until pi has saved what it was saving. */
+  shutdown(): Promise<void> {
+    return this.piAuth?.shutdown() ?? Promise.resolve();
+  }
+
+  private forgetTest(providerId: string): void {
+    this.tests.delete(providerId);
+    this.loginChanges.set(providerId, (this.loginChanges.get(providerId) ?? 0) + 1);
+    // Anything read before the change is out of date, including a read that is still under way.
+    this.authOutOfDate = true;
+    this.authInFlight = undefined;
+    this.listModelsInFlight = undefined;
   }
 
   async setDefaultModel(workspace: WorkspaceRef, selection: { readonly provider: string; readonly modelId: string }): Promise<RuntimeSnapshot> {
@@ -171,11 +221,11 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
   }
 
   private async buildSnapshot(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
-    const [settings, modelsJson, listOutput, authBridge] = await Promise.all([
+    const [settings, modelsJson, listOutput, auth] = await Promise.all([
       this.readSettings(),
       readJsonRecord(join(this.options.agentDir, "models.json")),
       this.runListModels(),
-      this.authBridgeForSnapshot(),
+      this.authForSnapshot(),
     ]);
     const rows = parsePiListModels(listOutput);
     const customLabels = customModelLabels(modelsJson);
@@ -186,23 +236,27 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
     for (const provider of Object.keys(readRecord(modelsJson.providers))) {
       providerIds.add(provider);
     }
-    for (const provider of authBridge.listModelProviderIds()) {
-      providerIds.add(provider);
+    for (const model of auth.models) {
+      providerIds.add(model.providerId);
     }
-    for (const provider of authBridge.listCredentialProviderIds()) {
-      providerIds.add(provider);
+    for (const credential of auth.credentials) {
+      providerIds.add(credential.providerId);
     }
-    for (const provider of authBridge.getOAuthProviders()) {
-      providerIds.add(provider.id);
+    for (const provider of auth.providers) {
+      if (provider.oauthName) providerIds.add(provider.id);
     }
     if (typeof settings.defaultProvider === "string") {
       providerIds.add(settings.defaultProvider);
     }
 
     const metadataByKey = new Map(
-      authBridge.listModelMetadata().map((entry) => [`${entry.providerId}/${entry.modelId}`, entry]),
+      auth.models.map((entry) => [`${entry.providerId}/${entry.modelId}`, entry]),
     );
-    const providers = [...providerIds].sort().map((providerId) => providerRecord(providerId, authBridge));
+    const providers = [...providerIds].sort().map((providerId) => {
+      const test = this.tests.get(providerId);
+      if (test && test.fingerprint !== auth.fingerprints[providerId]) this.tests.delete(providerId);
+      return providerRecord(providerId, auth, this.tests.get(providerId)?.result);
+    });
     const providerById = new Map(providers.map((provider) => [provider.id, provider]));
     const models = rows
       .map<RuntimeModelRecord>((row) => {
@@ -294,20 +348,39 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
     return request;
   }
 
-  private authBridge(): Promise<ExternalPiAuthBridge> {
-    return loadExternalPiAuthBridge({
-      piBin: this.options.piBin,
-      agentDir: this.options.agentDir,
-    });
+  private auth(): ExternalPiAuth {
+    this.piAuth ??= new ExternalPiAuth(
+      {
+        piBin: this.options.piBin,
+        agentDir: this.options.agentDir,
+        workDir: join(this.options.userDataDir, "runtime-metadata"),
+        ...(this.options.env ? { env: this.options.env } : {}),
+      },
+      randomUUID(),
+    );
+    return this.piAuth;
   }
 
-  private async authBridgeForSnapshot(): Promise<ExternalPiAuthBridge> {
+  /** One helper run serves every folder that asks at the same moment. */
+  private async authForSnapshot(): Promise<ExternalPiAuthSnapshot> {
+    const request = (this.authInFlight ??= this.auth().snapshot());
+    const finished = () => {
+      if (this.authInFlight === request) this.authInFlight = undefined;
+    };
     try {
-      return await this.authBridge();
+      const snapshot = await request;
+      if (this.authInFlight !== request && this.authOutOfDate) return this.authForSnapshot();
+      finished();
+      this.authOutOfDate = false;
+      this.lastAuth = snapshot;
+      return snapshot;
     } catch (error) {
+      finished();
+      // After a login change the old list would be wrong, so the caller must hear that there is no new one.
+      if (this.authOutOfDate) throw error;
       const message = error instanceof Error ? error.message : String(error);
       console.warn(`Alamelu Pi could not load Pi provider authentication metadata: ${message}`);
-      return createUnavailableExternalPiAuthBridge(message);
+      return this.lastAuth ?? EMPTY_PI_AUTH_SNAPSHOT;
     }
   }
 
@@ -319,25 +392,32 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
   }
 }
 
-function providerRecord(providerId: string, authBridge: ExternalPiAuthBridge): RuntimeProviderRecord {
-  const oauthProvider = authBridge.getOAuthProviders().find((provider) => provider.id === providerId);
-  const apiKeySetupSupported = authBridge.supportsApiKey(providerId);
-  const authStatus = authBridge.getAuthStatus(providerId);
-  const storedAuthType = authBridge.getStoredAuthType(providerId);
+function providerRecord(
+  providerId: string,
+  auth: ExternalPiAuthSnapshot,
+  test: RuntimeProviderTest | undefined,
+): RuntimeProviderRecord {
+  const provider = auth.providers.find((entry) => entry.id === providerId);
+  const storedAuthType = auth.credentials.find((entry) => entry.providerId === providerId)?.type;
+  const apiKeySetupSupported = provider?.apiKeySetupSupported ?? false;
+  const authStatus: ExternalPiAuthStatus = storedAuthType
+    ? { ...provider?.authStatus, configured: true, source: "stored" }
+    : (provider?.authStatus ?? { configured: false });
   const authType = storedAuthType ?? (authStatus.configured && apiKeySetupSupported ? "api_key" : "none");
   return {
     id: providerId,
     // pi names some providers by their subscription sign-in ("OpenAI (ChatGPT subscription)"); use that
     // name only when it is how this provider is signed in, or its only way in.
     name:
-      oauthProvider && (authType === "oauth" || !apiKeySetupSupported)
-        ? oauthProvider.name
-        : authBridge.getProviderDisplayName(providerId),
+      provider?.oauthName && (authType === "oauth" || !apiKeySetupSupported)
+        ? provider.oauthName
+        : (provider?.name ?? providerId),
     hasAuth: authStatus.configured,
     authType,
     authSource: providerAuthSource(authStatus, authType),
-    oauthSupported: Boolean(oauthProvider),
+    oauthSupported: Boolean(provider?.oauthName),
     apiKeySetupSupported,
+    ...(test ? { test } : {}),
   };
 }
 

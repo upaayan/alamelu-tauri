@@ -14,6 +14,17 @@ export interface RuntimeSourceInfo {
   readonly baseDir?: string;
 }
 
+/** Fixed reasons a login test or a sign-in can fail for; the provider's own text may repeat a key and is never kept. */
+export type RuntimeAuthFailure = "rejected" | "limit" | "model" | "timeout" | "network" | "other";
+
+/** What the last pressed Test said about the login that is saved now. */
+export interface RuntimeProviderTest {
+  readonly working: boolean;
+  readonly testedAt: string;
+  readonly reason?: RuntimeAuthFailure;
+  readonly model?: string;
+}
+
 export interface RuntimeProviderRecord {
   readonly id: string;
   readonly name: string;
@@ -22,6 +33,7 @@ export interface RuntimeProviderRecord {
   readonly authSource: RuntimeProviderAuthSource;
   readonly oauthSupported: boolean;
   readonly apiKeySetupSupported: boolean;
+  readonly test?: RuntimeProviderTest;
 }
 
 export interface RuntimeModelRecord {
@@ -125,6 +137,8 @@ export interface RuntimeLoginPrompt {
   readonly message: string;
   readonly placeholder?: string;
   readonly allowEmpty?: boolean;
+  /** The answer is a key: shown as dots. */
+  readonly secret?: boolean;
 }
 
 export interface RuntimeLoginDeviceCodeInfo {
@@ -157,9 +171,12 @@ export interface RuntimeLoginCallbacks {
 export interface RuntimeResourceDriver {
   getRuntimeSnapshot(workspace: WorkspaceRef): Promise<RuntimeSnapshot>;
   refreshRuntime(workspace: WorkspaceRef): Promise<RuntimeSnapshot>;
-  login(workspace: WorkspaceRef, providerId: string, callbacks: RuntimeLoginCallbacks): Promise<RuntimeSnapshot>;
-  logout(workspace: WorkspaceRef, providerId: string): Promise<RuntimeSnapshot>;
-  setProviderApiKey(workspace: WorkspaceRef, providerId: string, apiKey: string): Promise<RuntimeSnapshot>;
+  /** Connects a provider or replaces its login, by subscription or key. Resolves only when pi has saved it. */
+  login(providerId: string, callbacks: RuntimeLoginCallbacks): Promise<{ readonly firstLogin: boolean }>;
+  /** Resolves only when pi has removed the saved login. */
+  logout(providerId: string): Promise<void>;
+  /** Sends one short message. Undefined when the login changed meanwhile, so the answer says nothing about it. */
+  testProvider(providerId: string): Promise<RuntimeProviderTest | undefined>;
   setDefaultModel(
     workspace: WorkspaceRef,
     selection: {

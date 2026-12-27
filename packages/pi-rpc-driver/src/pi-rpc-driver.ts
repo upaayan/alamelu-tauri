@@ -10,6 +10,7 @@ import type {
   SessionDriverEvent,
   SessionEventListener,
   SessionAttachment,
+  SessionConfig,
   SessionMessageDeliveryMode,
   SessionMessageInput,
   SessionModelSelection,
@@ -32,7 +33,7 @@ import { canonicalizePath, pathContains, validateLabPaths, type LabPathInput, ty
 export interface RpcClientLike {
   sendCommand<T extends RpcResponse = RpcResponse>(command: Record<string, unknown>, id?: string, timeoutMs?: number): Promise<T>;
   onEvent(listener: (event: RpcEvent) => void): Unsubscribe;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 export interface PiRpcDriverOptions extends LabPathInput {
@@ -95,6 +96,7 @@ export class PiRpcDriver implements SessionDriver {
   private readonly paths: ValidatedLabPaths;
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly listeners = new Map<string, Set<SessionEventListener>>();
+  private readonly closingClients = new Set<Promise<void>>();
 
   constructor(private readonly options: PiRpcDriverOptions) {
     this.paths = validateLabPaths(options);
@@ -147,7 +149,7 @@ export class PiRpcDriver implements SessionDriver {
       this.emit(ref, { type: "sessionOpened", sessionRef: ref, timestamp: this.now(), snapshot });
       return snapshot;
     } catch (error) {
-      client.close();
+      void this.closeClient(client);
       throw error;
     }
   }
@@ -177,7 +179,7 @@ export class PiRpcDriver implements SessionDriver {
         ...(compacting ? { compacting } : {}),
         // Opening a stored conversation is a read, not a new update.
         ...(storedUpdatedAt ? { updatedAt: storedUpdatedAt } : {}),
-        ...(stateConfig ? { config: stateConfig } : {}),
+        ...(stateConfig ? { config: this.checkedAgainstFile(sessionRef.sessionId, stateConfig, isVirtualInState(state.data)) } : {}),
       });
       const record: SessionRecord = {
         ref: sessionRef,
@@ -195,7 +197,7 @@ export class PiRpcDriver implements SessionDriver {
       this.emit(sessionRef, { type: "sessionOpened", sessionRef, timestamp: this.now(), snapshot });
       return snapshot;
     } catch (error) {
-      client.close();
+      void this.closeClient(client);
       throw error;
     }
   }
@@ -210,6 +212,7 @@ export class PiRpcDriver implements SessionDriver {
 
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
     const record = this.requireSession(sessionRef);
+    assertModelAvailable(record);
     if (input.deliverAs) {
       const message = queuedMessageFromInput(input, input.deliverAs, this.now());
       if (record.snapshot.runningRunId) {
@@ -240,6 +243,7 @@ export class PiRpcDriver implements SessionDriver {
     }
     await this.rotateChildBeforePrompt(record);
     record = this.requireSession(sessionRef);
+    assertModelAvailable(record);
     if (record.snapshot.status === "running" || record.snapshot.runningRunId) {
       throw new Error("RPC session became active while preparing a prompt");
     }
@@ -400,7 +404,7 @@ export class PiRpcDriver implements SessionDriver {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (runId) this.failRun(record, runId, message);
-      record.client.close();
+      void this.closeClient(record.client);
       throw error;
     }
   }
@@ -411,7 +415,7 @@ export class PiRpcDriver implements SessionDriver {
       const current = await this.prepareIdleClientForMutation(record);
       const response = await current.client.sendCommand({ type: "set_model", provider: selection.provider, modelId: selection.modelId }, `set-model-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC set_model failed");
-      current.snapshot = { ...current.snapshot, config: { ...current.snapshot.config, provider: selection.provider, modelId: selection.modelId }, updatedAt: this.now() };
+      current.snapshot = { ...current.snapshot, config: { ...withoutUnavailableMark(current.snapshot.config), provider: selection.provider, modelId: selection.modelId }, updatedAt: this.now() };
       this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), snapshot: current.snapshot });
     });
   }
@@ -420,6 +424,7 @@ export class PiRpcDriver implements SessionDriver {
     const record = this.requireSession(sessionRef);
     return this.enqueueIdleOperation(record, async () => {
       const current = await this.prepareIdleClientForMutation(record);
+      assertModelAvailable(current);
       const response = await current.client.sendCommand({ type: "set_thinking_level", level: thinkingLevel }, `set-thinking-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC set_thinking_level failed");
       current.snapshot = { ...current.snapshot, config: { ...current.snapshot.config, thinkingLevel }, updatedAt: this.now() };
@@ -461,6 +466,7 @@ export class PiRpcDriver implements SessionDriver {
         });
         try {
           current = await this.prepareIdleClientForMutation(record);
+          assertModelAvailable(current);
           current.manualOperation = { token };
           current.releaseManualWait = release;
           current.snapshot = { ...current.snapshot, status: "running", updatedAt: this.now() };
@@ -575,9 +581,36 @@ export class PiRpcDriver implements SessionDriver {
     record.closed = true;
     record.clientGeneration += 1;
     record.unsubscribeClient();
-    record.client.close();
+    const closed = this.closeClient(record.client);
     this.sessions.delete(key);
     this.emit(sessionRef, { type: "sessionClosed", sessionRef, timestamp: this.now(), reason: "manual" });
+    await closed;
+  }
+
+  /** Resolves when every pi child this driver has closed has ended. */
+  async waitForClosedClients(): Promise<void> {
+    await Promise.all([...this.closingClients]);
+  }
+
+  /**
+   * A login was saved, changed or removed. Every open thread gets a fresh pi child before its next message; a reply in
+   * progress is left alone. Threads on a logged-out provider wait for a choice, and threads that were waiting for a
+   * provider that is back are reopened now.
+   */
+  async applyLoginChange(change: { readonly providerId: string; readonly loggedOut: boolean }): Promise<void> {
+    const reopened: Promise<unknown>[] = [];
+    for (const record of this.sessions.values()) {
+      record.childNeedsRotation = true;
+      const config = record.snapshot.config;
+      if (config?.provider !== change.providerId) continue;
+      if (change.loggedOut) {
+        this.updateConfig(record, { ...config, modelUnavailable: true });
+      } else if (config.modelUnavailable) {
+        this.updateConfig(record, withoutUnavailableMark(config));
+        reopened.push(this.enqueueIdleOperation(record, () => this.prepareIdleClientForMutation(record)));
+      }
+    }
+    await Promise.allSettled(reopened);
   }
 
   async getSessionContextMessages(sessionRef: SessionRef): Promise<readonly unknown[] | undefined> {
@@ -701,7 +734,7 @@ export class PiRpcDriver implements SessionDriver {
       if (restoredSessionId !== record.ref.sessionId) {
         throw new Error(`Replacement Pi RPC session mismatch: expected ${record.ref.sessionId}, got ${restoredSessionId ?? "none"}`);
       }
-      const restoredConfig = sessionConfigFromState(state.data);
+      const restoredConfig = await this.configForReplacement(record, replacement, sessionConfigFromState(state.data), isVirtualInState(state.data));
 
       if (this.sessions.get(this.key(record.ref)) !== record || record.closed) {
         throw new Error("RPC session closed while replacing its Pi child");
@@ -719,15 +752,89 @@ export class PiRpcDriver implements SessionDriver {
       record.clientGeneration = replacementGeneration;
       record.piQueueCounts = emptyQueueCounts();
       delete record.childNeedsRotation;
+      const markChanged = record.snapshot.config?.modelUnavailable !== restoredConfig?.modelUnavailable;
       if (restoredConfig) {
-        record.snapshot = { ...record.snapshot, config: { ...record.snapshot.config, ...restoredConfig }, updatedAt: this.now() };
+        record.snapshot = { ...record.snapshot, config: restoredConfig, updatedAt: this.now() };
       }
       previousUnsubscribe();
-      previousClient.close();
+      void this.closeClient(previousClient);
+      if (markChanged) this.emitSnapshot(record);
     } catch (error) {
-      replacement.close();
+      void this.closeClient(replacement);
       throw error;
     }
+  }
+
+  /**
+   * The model a thread has after its pi child was replaced. pi quietly opens a thread on another model when the
+   * thread's own one is gone, so what it reports is compared with what the thread had.
+   */
+  private async configForReplacement(
+    record: SessionRecord,
+    replacement: RpcClientLike,
+    restored: SessionConfig | undefined,
+    restoredIsVirtual: boolean,
+  ): Promise<SessionConfig | undefined> {
+    const previous = record.snapshot.config;
+    // Marked by a log-out: stays marked, even if a key outside pi's logins could still run the same model.
+    if (previous?.modelUnavailable) return previous;
+    if (!restored) return previous;
+    if (!record.transcriptText && !this.sessionFile(record.ref.sessionId)) {
+      return this.restoreUnsentChoice(replacement, previous, restored);
+    }
+    if (sameModel(previous, restored)) return { ...previous, ...restored };
+    return this.checkedAgainstFile(record.ref.sessionId, { ...previous, ...restored }, restoredIsVirtual, previous?.thinkingLevel);
+  }
+
+  /** pi keeps no file for a thread with nothing sent yet, so its model and thinking level are set again. */
+  private async restoreUnsentChoice(
+    replacement: RpcClientLike,
+    previous: SessionConfig | undefined,
+    restored: SessionConfig,
+  ): Promise<SessionConfig> {
+    if (!previous?.provider || !previous.modelId) return { ...previous, ...restored };
+    if (!sameModel(previous, restored)) {
+      const response = await replacement.sendCommand(
+        { type: "set_model", provider: previous.provider, modelId: previous.modelId },
+        `restore-model-${randomUUID()}`,
+      );
+      if (!response.success) return { ...previous, modelUnavailable: true };
+    }
+    if (previous.thinkingLevel && (previous.thinkingLevel !== restored.thinkingLevel || !sameModel(previous, restored))) {
+      await replacement.sendCommand(
+        { type: "set_thinking_level", level: previous.thinkingLevel },
+        `restore-thinking-${randomUUID()}`,
+      );
+    }
+    return previous;
+  }
+
+  /** Compares the model pi reports with the one the thread's file records; if they differ, the thread's own is kept and marked. */
+  private checkedAgainstFile(sessionId: string, reported: SessionConfig, isVirtual: boolean, thinkingLevel?: string): SessionConfig {
+    const file = this.sessionFile(sessionId);
+    const { own, chosenBefore } = file ? recordedModels(file) : {};
+    if (!own || sameModel(own, reported) || (isVirtual && sameModel(chosenBefore, reported))) return reported;
+    return { ...reported, ...own, ...(thinkingLevel ? { thinkingLevel } : {}), modelUnavailable: true };
+  }
+
+  private sessionFile(sessionId: string): string | undefined {
+    try {
+      const name = fs.readdirSync(this.paths.sessionDir).find((entry) => entry.endsWith(`_${sessionId}.jsonl`));
+      return name ? path.join(this.paths.sessionDir, name) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private updateConfig(record: SessionRecord, config: SessionConfig): void {
+    record.snapshot = { ...record.snapshot, config, updatedAt: this.now() };
+    this.emitSnapshot(record);
+  }
+
+  private closeClient(client: RpcClientLike): Promise<void> {
+    const closing = Promise.resolve(client.close()).finally(() => this.closingClients.delete(closing));
+    this.closingClients.add(closing);
+    return closing;
   }
 
   private handleRpcEvent(sessionRef: SessionRef, client: RpcClientLike, generation: number, event: RpcEvent): void {
@@ -948,6 +1055,8 @@ export class PiRpcDriver implements SessionDriver {
     if (!/^[A-Za-z0-9._-]+$/.test(sessionId) || sessionId.includes("..")) {
       throw new Error(`Invalid RPC lab session id: ${sessionId}`);
     }
+    // pi 1.9.0 creates the folder itself only with the first saved thread.
+    if (!fs.existsSync(this.paths.sessionDir)) return;
     const files = fs.readdirSync(this.paths.sessionDir, { withFileTypes: true });
     const expectedSuffix = `_${sessionId}.jsonl`;
     const match = files.find((entry) => entry.isFile() && entry.name.endsWith(expectedSuffix));
@@ -988,6 +1097,61 @@ export class PiRpcDriver implements SessionDriver {
 
 export function createPiRpcDriver(options: PiRpcDriverOptions): PiRpcDriver {
   return new PiRpcDriver(options);
+}
+
+function sameModel(left: SessionConfig | undefined, right: SessionConfig | undefined): boolean {
+  return left?.provider === right?.provider && left?.modelId === right?.modelId;
+}
+
+function withoutUnavailableMark(config: SessionConfig | undefined): SessionConfig {
+  const { modelUnavailable: _modelUnavailable, ...rest } = config ?? {};
+  return rest;
+}
+
+function assertModelAvailable(record: SessionRecord): void {
+  const config = record.snapshot.config;
+  if (!config?.modelUnavailable) return;
+  throw new Error(
+    `${config.provider}/${config.modelId} isn't available. Reconnect ${config.provider}, or pick another model. Your message was not sent.`,
+  );
+}
+
+/**
+ * The model a thread's file records on its current branch, by pi's own rule (getBranchSelection in virtual-models.js):
+ * the later of the last model change and the last answer. A virtual model answers through others, so the choice before
+ * the last answer is given too; it counts only for a virtual model.
+ */
+function recordedModels(file: string): { readonly own?: SessionConfig; readonly chosenBefore?: SessionConfig } {
+  let lines: string[];
+  try {
+    lines = fs.readFileSync(file, "utf8").split("\n");
+  } catch {
+    return {};
+  }
+  let own: SessionConfig | undefined;
+  let wanted: string | null | undefined;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (!line?.trim() || (wanted && !line.includes(wanted))) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (entry.type === "session" || typeof entry.id !== "string" || (wanted && entry.id !== wanted)) continue;
+    if (entry.type === "model_change") {
+      const chosen = { provider: String(entry.provider), modelId: String(entry.modelId) };
+      return own ? { own, chosenBefore: chosen } : { own: chosen };
+    }
+    const message = entry.type === "message" ? (entry.message as Record<string, unknown> | undefined) : undefined;
+    if (!own && message?.role === "assistant" && message.api !== "pi-virtual") {
+      own = { provider: String(message.provider), modelId: String(message.model) };
+    }
+    if (typeof entry.parentId !== "string") break;
+    wanted = entry.parentId;
+  }
+  return own ? { own } : {};
 }
 
 /**
@@ -1334,6 +1498,11 @@ function sessionNameFromState(data: unknown): string | undefined {
   return typeof data === "object" && data !== null && typeof (data as { sessionName?: unknown }).sessionName === "string"
     ? (data as { sessionName: string }).sessionName
     : undefined;
+}
+
+/** Whether the model pi reports is one of its virtual ones, which answer through other models. */
+function isVirtualInState(data: unknown): boolean {
+  return (data as { model?: { api?: unknown } } | undefined)?.model?.api === "pi-virtual";
 }
 
 function sessionConfigFromState(data: unknown): SessionSnapshot["config"] | undefined {

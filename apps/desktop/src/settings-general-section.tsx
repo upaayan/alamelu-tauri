@@ -22,7 +22,7 @@ export function SettingsGeneralSection({
   onToggleSkillCommands,
   onToggleAutoCompaction,
 }: SettingsGeneralSectionProps) {
-  const connectedCount = runtime?.providers.filter((p) => p.hasAuth).length ?? 0;
+  const configuredCount = runtime?.providers.filter((p) => p.hasAuth).length ?? 0;
   const [terminalShellDraft, setTerminalShellDraft] = useState(integratedTerminalShell);
 
   useEffect(() => {
@@ -39,8 +39,8 @@ export function SettingsGeneralSection({
     <>
       <SettingsGroup title="General">
         <SettingsInfoRow
-          label="Connected providers"
-          value={connectedCount > 0 ? String(connectedCount) : "None"}
+          label="Configured providers"
+          value={configuredCount > 0 ? String(configuredCount) : "None"}
         />
         <SettingsInfoRow label="Discovered skills" value={String(runtime?.skills.length ?? 0)} />
         <SettingsRow title="Model settings scope" description={modelSettingsScopeMode === "per-repo" ? "Model defaults are saved to .pi/settings.json inside each repository." : "Choose whether model defaults apply everywhere or per repo."}>

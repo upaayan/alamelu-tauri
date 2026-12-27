@@ -68,6 +68,11 @@ export interface SessionConfig {
   readonly provider?: string;
   readonly modelId?: string;
   readonly thinkingLevel?: string;
+  /**
+   * The thread's own model above cannot be used (its provider was logged out, or pi no longer offers it).
+   * Nothing is sent until the provider is connected again or another model is picked.
+   */
+  readonly modelUnavailable?: boolean;
 }
 
 export type SessionTreeNodeKind =

@@ -66,7 +66,7 @@ export const desktopIpc = {
   providerLoginRespond: "alamelu-pi:provider-login-respond",
   providerLoginCancel: "alamelu-pi:provider-login-cancel",
   logoutProvider: "alamelu-pi:logout-provider",
-  setProviderApiKey: "alamelu-pi:set-provider-api-key",
+  testProvider: "alamelu-pi:test-provider",
   setEnableSkillCommands: "alamelu-pi:set-enable-skill-commands",
   setAutoCompaction: "alamelu-pi:set-auto-compaction",
   setScopedModelPatterns: "alamelu-pi:set-scoped-model-patterns",
@@ -167,9 +167,12 @@ export type ProviderLoginState =
   })
   | (ProviderLoginBaseState & {
     readonly status: "prompt";
+    /** Differs for every question, so an answer can never stay in the box for the next one. */
+    readonly promptId: string;
     readonly message: string;
     readonly placeholder?: string;
     readonly allowEmpty?: boolean;
+    readonly secret?: boolean;
   })
   | (ProviderLoginBaseState & { readonly status: "progress"; readonly message: string })
   | (ProviderLoginBaseState & { readonly status: "complete" })
@@ -324,7 +327,7 @@ export interface PiDesktopApi {
   respondToProviderLogin(response: ProviderLoginResponse): Promise<void>;
   cancelProviderLogin(requestId: string): Promise<void>;
   logoutProvider(workspaceId: string, providerId: string): Promise<DesktopAppState>;
-  setProviderApiKey(workspaceId: string, providerId: string, apiKey: string): Promise<DesktopAppState>;
+  testProvider(providerId: string): Promise<DesktopAppState>;
   setEnableSkillCommands(workspaceId: string, enabled: boolean): Promise<DesktopAppState>;
   setAutoCompaction(workspaceId: string, enabled: boolean): Promise<DesktopAppState>;
   setScopedModelPatterns(workspaceId: string, patterns: readonly string[]): Promise<DesktopAppState>;

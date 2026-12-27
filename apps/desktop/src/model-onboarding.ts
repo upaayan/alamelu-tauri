@@ -22,6 +22,8 @@ export interface ModelOnboardingState {
 interface ModelSelectionInput {
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
+  /** pi can no longer run this thread's own model; see SessionConfig.modelUnavailable. */
+  readonly unavailable?: boolean;
 }
 
 export function deriveModelOnboardingState(
@@ -40,6 +42,23 @@ export function deriveModelOnboardingState(
   const defaultModelUsable = isUsableSelection(settingsDefault, selectableSet);
   const hasCurrentSelection = Boolean(currentSelection.provider && currentSelection.modelId);
   const currentSelectionUsable = isUsableSelection(currentSelection, selectableSet);
+
+  const ownProvider = runtime?.providers.find((provider) => provider.id === currentSelection.provider);
+  if (hasCurrentSelection && (currentSelection.unavailable || (!currentSelectionUsable && ownProvider && !ownProvider.hasAuth))) {
+    return {
+      hasSelectableModels,
+      requiresModelSelection: true,
+      unselectedModelLabel: "Pick a model",
+      emptyModelTitle: "No models available",
+      emptyModelDescription: "Pick a model.",
+      notice: {
+        title: `${currentSelection.provider}/${currentSelection.modelId} isn't available`,
+        description: `Reconnect ${ownProvider?.name ?? currentSelection.provider}, or pick another model. Nothing is sent until then.`,
+        actionLabel: "Open Settings > Providers",
+        actionSection: "providers",
+      },
+    };
+  }
 
   if (!hasSelectableModels) {
     return {

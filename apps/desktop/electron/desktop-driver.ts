@@ -30,6 +30,8 @@ export interface DesktopSessionDriver extends SessionDriver {
   /** False when skill/extension enablement is owned by the pi CLI, not this app. */
   readonly supportsSkillToggles?: boolean;
   shutdown?(): Promise<void>;
+  /** Tells open threads that a login was saved, changed or removed. */
+  applyLoginChange(change: { readonly providerId: string; readonly loggedOut: boolean }): Promise<void>;
   listWorkspaces(): Promise<WorkspaceCatalogSnapshot>;
   listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot>;
   syncWorkspace(path: string, displayName?: string): Promise<SyncWorkspaceResult>;

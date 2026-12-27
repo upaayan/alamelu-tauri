@@ -1,4 +1,6 @@
 import { writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 import { join } from "node:path";
 import {
@@ -208,6 +210,11 @@ test("Alpi new thread can start from Others without renaming its stored workspac
   const agentDir = join(userDataDir, "agent");
   const workspacePath = await makeWorkspace("new-thread-real-repo-workspace");
   await seedAgentDir(agentDir);
+  // The message goes to a local server that takes its time, never to OpenAI.
+  const server = createServer(() => undefined);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers: { openai: { baseUrl } } }), "utf8");
   const harness = await launchDesktop(userDataDir, {
     agentDir,
     initialWorkspaces: [workspacePath],
@@ -251,6 +258,8 @@ test("Alpi new thread can start from Others without renaming its stored workspac
         lastError: "",
       });
   } finally {
+    server.closeAllConnections();
+    server.close();
     await harness.close();
   }
 });
@@ -454,7 +463,7 @@ test("settings do not show stale enabled-model pills when no providers are conne
     const enabledModelsSection = window.locator(".settings-section", {
       has: window.locator(".settings-section__title", { hasText: "Enabled models" }),
     });
-    await expect(enabledModelsSection).toContainText("No connected models available yet.");
+    await expect(enabledModelsSection).toContainText("No models available yet.");
     await expect(enabledModelsSection).not.toContainText("openai/gpt-5");
     await expect(enabledModelsSection).not.toContainText("openai/gpt-4o");
     await expect(enabledModelsSection.locator(".settings-disclosure__summary")).toContainText("0");

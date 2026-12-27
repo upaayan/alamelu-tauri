@@ -200,9 +200,11 @@ class ProviderLoginController {
             requestId: session.requestId,
             workspaceId,
             providerId,
+            promptId: randomUUID(),
             message: prompt.message,
             ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
             ...(prompt.allowEmpty ? { allowEmpty: prompt.allowEmpty } : {}),
+            ...(prompt.secret ? { secret: true } : {}),
           }, Boolean(prompt.allowEmpty)).then((value) => value ?? ""),
         onProgress: (message) => {
           this.publish({ status: "progress", requestId: session.requestId, workspaceId, providerId, message });
@@ -230,25 +232,33 @@ class ProviderLoginController {
     }
 
     session.pending = undefined;
-    pending.resolve(normalized || undefined);
-  }
-
-  cancel(requestId: string, message = "Login cancelled."): void {
-    const session = this.activeSession;
-    if (!session || session.requestId !== requestId) {
-      return;
-    }
-
-    session.abortController.abort();
-    this.rejectPending(session, new Error(message));
+    // The answered question leaves the screen at once; a key must not stay readable while pi checks it.
     this.publish({
-      status: "cancelled",
+      status: "progress",
       requestId: session.requestId,
       workspaceId: session.workspaceId,
       providerId: session.providerId,
-      message,
+      message: "Checking with the provider…",
     });
-    this.activeSession = undefined;
+    pending.resolve(normalized || undefined);
+  }
+
+  /** Asks pi to stop. The dialog closes when pi has answered, because pi may just have saved the login. */
+  cancel(requestId: string): void {
+    const session = this.activeSession;
+    if (!session || session.requestId !== requestId || session.abortController.signal.aborted) {
+      return;
+    }
+
+    this.publish({
+      status: "progress",
+      requestId: session.requestId,
+      workspaceId: session.workspaceId,
+      providerId: session.providerId,
+      message: "Cancelling…",
+    });
+    session.abortController.abort();
+    this.rejectPending(session, new Error("Login cancelled."));
   }
 
   complete(requestId: string): void {
@@ -276,7 +286,7 @@ class ProviderLoginController {
     const message = formatErrorMessage(error);
     this.rejectPending(session, new Error(message));
     this.publish({
-      status: "error",
+      status: session.abortController.signal.aborted ? "cancelled" : "error",
       requestId: session.requestId,
       workspaceId: session.workspaceId,
       providerId: session.providerId,
@@ -289,7 +299,7 @@ class ProviderLoginController {
     const currentWindow = this.getWindow();
     const session = this.activeSession;
     if (session && currentWindow === window) {
-      this.cancel(session.requestId, "Login cancelled because the window closed.");
+      this.cancel(session.requestId);
     }
   }
 
@@ -938,13 +948,13 @@ app.whenReady().then(async () => {
   ipcMain.handle(desktopIpc.loginProvider, async (_event, workspaceId: string, providerId: string) => {
     const login = providerLoginController.begin(workspaceId, providerId);
     try {
-      const state = process.env.PI_APP_TEST_PROVIDER_LOGIN_FLOW === "1"
-        ? await runProviderLoginTestFlow(workspaceId, providerId, login.callbacks)
+      const { saved, state } = process.env.PI_APP_TEST_PROVIDER_LOGIN_FLOW === "1"
+        ? { saved: true, state: await runProviderLoginTestFlow(workspaceId, providerId, login.callbacks) }
         : await store.loginProvider(workspaceId, providerId, login.callbacks);
-      if (state.lastError) {
-        providerLoginController.fail(login.requestId, state.lastError);
-      } else {
+      if (saved) {
         providerLoginController.complete(login.requestId);
+      } else {
+        providerLoginController.fail(login.requestId, state.lastError ?? "Login cancelled.");
       }
       return state;
     } catch (error) {
@@ -961,9 +971,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(desktopIpc.logoutProvider, (_event, workspaceId: string, providerId: string) =>
     store.logoutProvider(workspaceId, providerId),
   );
-  ipcMain.handle(desktopIpc.setProviderApiKey, (_event, workspaceId: string, providerId: string, apiKey: string) =>
-    store.setProviderApiKey(workspaceId, providerId, apiKey),
-  );
+  ipcMain.handle(desktopIpc.testProvider, (_event, providerId: string) => store.testProvider(providerId));
   ipcMain.handle(desktopIpc.setAutoCompaction, (_event, workspaceId: string, enabled: boolean) =>
     store.setAutoCompaction(workspaceId, enabled),
   );

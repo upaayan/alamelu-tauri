@@ -28,7 +28,9 @@ export function ProviderLoginDialog({
 }: ProviderLoginDialogProps) {
   const [draft, setDraft] = useState("");
   const requestId = "requestId" in state ? state.requestId : "";
-  const inputKey = "requestId" in state ? `${state.requestId}:${state.status}` : state.status;
+  const inputKey = "requestId" in state
+    ? `${state.requestId}:${state.status}:${"promptId" in state ? state.promptId : ""}`
+    : state.status;
 
   useEffect(() => {
     setDraft("");
@@ -36,9 +38,9 @@ export function ProviderLoginDialog({
 
   const title = useMemo(() => {
     if (state.status === "error") {
-      return `${providerName} sign-in failed`;
+      return `${providerName}: sign-in failed`;
     }
-    return `Sign in to ${providerName}`;
+    return `Connect ${providerName}`;
   }, [providerName, state.status]);
 
   if (!isProviderLoginDialogVisible(state) || !requestId) {
@@ -55,6 +57,7 @@ export function ProviderLoginDialog({
 
   const submitPrompt = (type: "manualInput" | "prompt") => {
     onRespond({ requestId, type, value: draft });
+    setDraft("");
   };
 
   return (
@@ -111,7 +114,7 @@ function ProviderLoginDialogBody({
     case "cancelled":
       return null;
     case "starting":
-      return <p className="extension-dialog__body">Preparing provider sign-in.</p>;
+      return <p className="extension-dialog__body">Getting ready…</p>;
     case "select":
       return (
         <>
@@ -177,6 +180,7 @@ function ProviderLoginDialogBody({
             draft={draft}
             placeholder={state.placeholder ?? ""}
             required={!state.allowEmpty}
+            secret={state.secret === true}
             onChangeDraft={onChangeDraft}
             onSubmit={() => onSubmitPrompt("prompt")}
           />
@@ -213,6 +217,7 @@ function ProviderLoginTextInput({
   multiline = false,
   placeholder,
   required,
+  secret = false,
   onChangeDraft,
   onSubmit,
 }: {
@@ -222,6 +227,7 @@ function ProviderLoginTextInput({
   readonly multiline?: boolean;
   readonly placeholder: string;
   readonly required: boolean;
+  readonly secret?: boolean;
   readonly onChangeDraft: (value: string) => void;
   readonly onSubmit: () => void;
 }) {
@@ -243,7 +249,7 @@ function ProviderLoginTextInput({
 
   return (
     <div className="provider-login-input-group">
-      {multiline ? <textarea {...commonProps} /> : <input {...commonProps} />}
+      {multiline ? <textarea {...commonProps} /> : <input {...commonProps} type={secret ? "password" : "text"} />}
       <button className="button button--primary" disabled={disabled} type="button" onClick={onSubmit}>
         {actionLabel}
       </button>

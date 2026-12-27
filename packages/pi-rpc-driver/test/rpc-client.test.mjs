@@ -55,7 +55,7 @@ test('RpcClient writes JSONL commands, resolves matching response, and emits eve
   const written = [];
   stdin.on('data', (chunk) => written.push(chunk.toString('utf8')));
 
-  const client = new RpcClient({ stdin, stdout, stderr, kill: () => undefined }, { defaultTimeoutMs: 1000 });
+  const client = new RpcClient({ stdin, stdout, stderr, kill: () => undefined }, { defaultTimeoutMs: 1000, closeKillDelayMs: 5 });
   const events = [];
   client.onEvent((event) => events.push(event));
 

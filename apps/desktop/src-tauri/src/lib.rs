@@ -71,7 +71,8 @@ impl Backend {
 
     fn shutdown(&self) {
         let _ = self.send(&json!({ "type": "shutdown" }));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // The backend waits up to 18 s for pi to save a login it is renewing (rpc-desktop-driver.ts).
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let finished = self
                 .child

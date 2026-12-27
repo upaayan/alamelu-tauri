@@ -46,6 +46,8 @@ test("shows workspace file mentions from the composer and inserts the selected f
     await expect(mentionMenu).toHaveCount(0);
     await expect(composer).toHaveValue("@README.md ");
 
+    // The app puts the cursor behind the mention one frame later (use-mention-menu.tsx), which would undo the selection.
+    await window.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await composer.selectText();
     await composer.press("Backspace");
     await expect(composer).toHaveValue("");

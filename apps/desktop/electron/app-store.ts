@@ -28,6 +28,7 @@ import type {
   ModelSettingsSnapshot,
   RuntimeCommandRecord,
   RuntimeLoginCallbacks,
+  RuntimeProviderTest,
   RuntimeSettingsSnapshot,
   RuntimeSkillRecord,
   RuntimeSnapshot,
@@ -632,33 +633,87 @@ export class DesktopAppStore implements AppStoreInternals {
     return composer.setSessionThinkingLevel(this, sessionRef, thinkingLevel);
   }
 
-  async loginProvider(workspaceId: string, providerId: string, callbacks: RuntimeLoginCallbacks): Promise<DesktopAppState> {
+  /** Connects a provider or replaces its login. `saved` is false when it failed or was cancelled; the old login then stays. */
+  async loginProvider(
+    workspaceId: string,
+    providerId: string,
+    callbacks: RuntimeLoginCallbacks,
+  ): Promise<{ readonly saved: boolean; readonly state: DesktopAppState }> {
     await this.initialize();
-    const targetWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
-    const ws = this.workspaceRefFromState(workspaceId);
-    if (!ws) {
-      return this.withError(`Unknown workspace: ${workspaceId}`);
+    let firstLogin: boolean;
+    try {
+      ({ firstLogin } = await this.driver.runtimeSupervisor.login(providerId, callbacks));
+    } catch (error) {
+      return { saved: false, state: callbacks.signal?.aborted ? this.emit() : await this.withError(error) };
     }
-
-    return this.withErrorHandling(async () => {
-      const snapshot = await this.driver.runtimeSupervisor.login(ws, providerId, callbacks);
-      this.runtimeByWorkspace.set(workspaceId, snapshot);
-      await this.autoEnableModelsForConnectedProvider(targetWorkspaceId, providerId, snapshot);
-      await this.refreshSessionCommandsForWorkspace(workspaceId);
-      return this.refreshState({ clearLastError: true });
-    });
+    return { saved: true, state: await this.afterLoginChange(workspaceId, { providerId, loggedOut: false }, firstLogin) };
   }
 
   async logoutProvider(workspaceId: string, providerId: string): Promise<DesktopAppState> {
-    return this.withRuntimeUpdate(workspaceId, (ws) =>
-      this.driver.runtimeSupervisor.logout(ws, providerId),
-    );
+    await this.initialize();
+    return this.withErrorHandling(async () => {
+      await this.driver.runtimeSupervisor.logout(providerId);
+      return this.afterLoginChange(workspaceId, { providerId, loggedOut: true });
+    });
   }
 
-  async setProviderApiKey(workspaceId: string, providerId: string, apiKey: string): Promise<DesktopAppState> {
-    return this.withRuntimeUpdate(workspaceId, (ws) =>
-      this.driver.runtimeSupervisor.setProviderApiKey(ws, providerId, apiKey),
-    );
+  async testProvider(providerId: string): Promise<DesktopAppState> {
+    await this.initialize();
+    return this.withErrorHandling(async () => {
+      this.showProviderTest(providerId, await this.driver.runtimeSupervisor.testProvider(providerId));
+      return this.emit();
+    });
+  }
+
+  /**
+   * pi has saved the change. Open threads and the old test result follow first, because they must not depend on
+   * whether the provider list can be read again. pi's logins are shared, so every folder gets the new list.
+   */
+  private async afterLoginChange(
+    workspaceId: string,
+    change: { readonly providerId: string; readonly loggedOut: boolean },
+    firstLogin = false,
+  ): Promise<DesktopAppState> {
+    this.showProviderTest(change.providerId, undefined);
+    const threadsReady = this.driver.applyLoginChange(change);
+    try {
+      const targetWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
+      const owner = this.workspaceRefFromState(targetWorkspaceId);
+      if (!owner) throw new Error(`Unknown workspace: ${targetWorkspaceId}`);
+      let snapshot = await this.driver.runtimeSupervisor.getRuntimeSnapshot(owner);
+      this.runtimeByWorkspace.set(targetWorkspaceId, snapshot);
+      if (firstLogin) {
+        await this.autoEnableModelsForConnectedProvider(targetWorkspaceId, change.providerId, snapshot);
+        snapshot = this.runtimeByWorkspace.get(targetWorkspaceId) ?? snapshot;
+      }
+      for (const { id } of this.state.workspaces) {
+        const workspace = this.workspaceRefFromState(id);
+        if (workspace) this.runtimeByWorkspace.set(id, { ...snapshot, workspace });
+      }
+      await threadsReady;
+      await this.refreshSessionCommandsForWorkspace(workspaceId);
+      return await this.refreshState({ clearLastError: true });
+    } catch {
+      await threadsReady;
+      return this.withError(
+        `${change.loggedOut ? "Logged out" : "Login saved"}, but the provider list could not be refreshed. Reopen the app to see it.`,
+      );
+    }
+  }
+
+  private showProviderTest(providerId: string, test: RuntimeProviderTest | undefined): void {
+    const show = (runtime: RuntimeSnapshot): RuntimeSnapshot => ({
+      ...runtime,
+      providers: runtime.providers.map((provider) => {
+        if (provider.id !== providerId) return provider;
+        const { test: _previous, ...rest } = provider;
+        return test ? { ...rest, test } : rest;
+      }),
+    });
+    for (const [workspaceId, runtime] of this.runtimeByWorkspace) this.runtimeByWorkspace.set(workspaceId, show(runtime));
+    // Only this one field changes on screen: with per-repository settings the shown models differ from the stored list.
+    const shown = Object.entries(this.state.runtimeByWorkspace).map(([workspaceId, runtime]) => [workspaceId, show(runtime)] as const);
+    this.state = { ...this.state, runtimeByWorkspace: Object.fromEntries(shown), revision: this.state.revision + 1 };
   }
 
   async setEnableSkillCommands(workspaceId: string, enabled: boolean): Promise<DesktopAppState> {
@@ -734,7 +789,10 @@ export class DesktopAppStore implements AppStoreInternals {
       return;
     }
 
-    const currentPatterns = snapshot.settings.enabledModelPatterns;
+    // With per-repository settings the repository's own list is added to, never replaced by the global one.
+    const currentPatterns = this.state.modelSettingsScopeMode === "per-repo"
+      ? (await this.loadEffectiveModelSettingsForWorkspace(workspaceId))?.enabledModelPatterns ?? []
+      : snapshot.settings.enabledModelPatterns;
     if (currentPatterns.length === 0) {
       return;
     }

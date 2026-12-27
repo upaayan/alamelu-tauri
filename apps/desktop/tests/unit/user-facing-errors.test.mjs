@@ -51,6 +51,28 @@ test("names a provider that is not connected", () => {
   assert.match(described.headline, /Settings → Providers/);
 });
 
+test("a refused or expired login never shows the provider's text, which may repeat the key", () => {
+  for (const raw of [
+    `OpenAI API error (401): {"error":{"message":"refused for made-up-key"}}`,
+    `Incorrect API key provided: made-up-key. ${"More text. ".repeat(30)}`,
+    "OAuth refresh failed for xai2: made-up-key",
+    `401 {"type":"error","error":{"message":"made-up-key"}}`,
+    `403 {"error":"API key made-up-key is forbidden"}`,
+    `xAI API error (403): made-up-key was revoked. ${"More text. ".repeat(30)}`,
+  ]) {
+    assert.doesNotMatch(JSON.stringify(describeError(raw)), /made-up-key/);
+    assert.match(describeError(raw).headline, /Settings → Providers/);
+  }
+});
+
+test("a used-up credit is told apart from a refused login, and a number in a sentence is not a status code", () => {
+  const credit = describeError("xAI API error (403): team made-up-key has no credits left");
+  assert.match(credit.headline, /credit is used up/);
+  assert.doesNotMatch(JSON.stringify(credit), /made-up-key/);
+  const wait = "429: Rate limit reached. Please try again in 401 seconds.";
+  assert.equal(describeError(wait).headline, wait);
+});
+
 test("turns re-entrant prompt jargon into a wait message", () => {
   const described = describeError("RPC session is already running; re-entrant prompts are not supported by the prototype");
   assert.match(described.headline, /still finishing/i);

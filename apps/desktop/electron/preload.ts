@@ -176,8 +176,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.providerLoginCancel, requestId) as Promise<void>,
   logoutProvider: (workspaceId: string, providerId: string) =>
     ipcRenderer.invoke(desktopIpc.logoutProvider, workspaceId, providerId) as Promise<DesktopAppState>,
-  setProviderApiKey: (workspaceId: string, providerId: string, apiKey: string) =>
-    ipcRenderer.invoke(desktopIpc.setProviderApiKey, workspaceId, providerId, apiKey) as Promise<DesktopAppState>,
+  testProvider: (providerId: string) =>
+    ipcRenderer.invoke(desktopIpc.testProvider, providerId) as Promise<DesktopAppState>,
   setEnableSkillCommands: (workspaceId: string, enabled: boolean) =>
     ipcRenderer.invoke(desktopIpc.setEnableSkillCommands, workspaceId, enabled) as Promise<DesktopAppState>,
   setAutoCompaction: (workspaceId: string, enabled: boolean) =>
