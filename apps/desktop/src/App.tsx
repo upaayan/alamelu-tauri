@@ -2586,6 +2586,7 @@ export default function App() {
               composerDraft={composerDraft}
               composerRef={composerRef}
               runtime={selectedModelRuntime}
+              usage={snapshot.sessionUsageBySession[selectedSessionKey]}
               provider={resolvedSessionProvider}
               modelId={resolvedSessionModelId}
               thinkingLevel={resolvedSessionThinkingLevel}

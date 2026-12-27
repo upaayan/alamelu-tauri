@@ -1298,6 +1298,79 @@
   min-width: 0;
 }
 
+.thread-usage {
+  position: relative;
+  font-size: 12px;
+}
+
+.thread-usage__line {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted-soft);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.thread-usage__line:hover,
+.thread-usage__line[aria-expanded="true"] {
+  color: var(--muted-strong);
+}
+
+.thread-usage__details {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 20;
+  max-width: 100%;
+  max-height: 320px;
+  margin-bottom: 6px;
+  padding: 12px 14px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-usage__totals {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 16px;
+  margin: 0 0 10px;
+}
+
+.thread-usage__totals dt,
+.thread-usage__models th,
+.thread-usage__note {
+  color: var(--muted);
+}
+
+.thread-usage__totals dd {
+  margin: 0;
+}
+
+.thread-usage__models {
+  border-collapse: collapse;
+}
+
+.thread-usage__models th,
+.thread-usage__models td {
+  padding: 3px 18px 3px 0;
+  border-top: 1px solid var(--line);
+  font-weight: 400;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.thread-usage__note {
+  margin: 10px 0 0;
+}
+
 .model-onboarding-notice {
   display: flex;
   align-items: center;

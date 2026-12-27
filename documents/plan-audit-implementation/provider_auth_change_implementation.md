@@ -194,3 +194,15 @@ end; the laptop answered again at 20:17. The app itself was fine throughout, and
 
 **Still open, Sudhir's choice (criterion 8):** the Windows default model. `meta/muse-spark-1.3-contributor` no longer exists at Meta, so the one
 short reply follows with the model he picks.
+
+## The Windows default model (27 Dec 2026, about 21:02)
+
+Sudhir chose `xai-i2o/grok-4.6` and signed in to `xai`, `xai2` and `xai-i2o` on the laptop himself. After three review rounds of the script (Astra PASS) it
+ran once:
+
+```
+PASS: default is now xai-i2o/grok-4.6, every other setting as before
+PASS : one reply with no model named. exit 0 | provider xai-i2o | model grok-4.6 | ended stop | text True
+```
+
+The old settings are in `~/.pi/agent/settings.json.before-default-20261227`. With this every part of criterion 8 is met, and nothing of this round is open.

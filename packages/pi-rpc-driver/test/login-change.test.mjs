@@ -10,7 +10,7 @@ import { createPiRpcDriver, spawnPiRpcClient } from "../dist/index.js";
 
 const piBin = (process.env.PATH ?? "").split(path.delimiter).map((dir) => path.join(dir, "pi")).find((file) => fs.existsSync(file));
 const model = (id) => ({
-  id, name: id, reasoning: true, input: ["text"], contextWindow: 8000, maxTokens: 100,
+  id, name: id, reasoning: true, input: ["text"], contextWindow: id.startsWith("two") ? 6000 : 8000, maxTokens: 100,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 });
 
@@ -30,6 +30,7 @@ async function setUp(t, { auth, outsideKeyFor = [], respond } = {}) {
       response.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = (delta, finish) => `data: ${JSON.stringify({
         id: "1", object: "chat.completion.chunk", model: sent.model, choices: [{ index: 0, delta, finish_reason: finish ?? null }],
+        ...(finish ? { usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } } : {}),
       })}\n\n`;
       response.end(`${chunk({ role: "assistant", content: "OK" })}${chunk({}, "stop")}data: [DONE]\n\n`);
     });
@@ -155,12 +156,15 @@ describe("login changes with threads open", { concurrency: 3, skip: piBin ? fals
     const app = await setUp(t, { auth: { one: "one-key", two: "two-key" } });
     const thread = await app.create({ initialModel: { provider: "two", modelId: "two-small" } });
     await thread.send("first");
+    assert.deepEqual((await app.driver.getSessionUsage(thread.ref)).context, { tokens: 10, window: 6000 });
     app.saveLogins({ one: "one-key" });
     await assert.rejects(app.driver.sendUserMessage(thread.ref, { text: "second" }), /two\/two-small isn't available/);
     assert.equal(thread.snapshot.config.modelUnavailable, true);
     await app.driver.closeSession(thread.ref);
     const reopened = await app.reopen(thread.ref);
     assert.deepEqual([reopened.snapshot.config.provider, reopened.snapshot.config.modelUnavailable], ["two", true]);
+    const usage = await app.driver.getSessionUsage(thread.ref);
+    assert.deepEqual([usage.input, usage.output, usage.context], [7, 3, undefined], "pi would measure against the other model's window");
     await app.driver.setSessionModel(thread.ref, { provider: "one", modelId: "one-small" });
     await reopened.send("third");
     assert.deepEqual(app.requests, [{ model: "two-small", key: "two-key" }, { model: "one-small", key: "one-key" }]);

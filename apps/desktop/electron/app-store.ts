@@ -155,6 +155,7 @@ export class DesktopAppStore implements AppStoreInternals {
   readonly extensionCommandCompatibilityByWorkspace = new Map<string, Map<string, ExtensionCommandCompatibilityRecord>>();
   readonly pendingRuntimeCommandsBySession = new Map<string, PendingRuntimeCommandExecution>();
   private readonly reportedCompatibilityIssuesBySession = new Map<string, Set<string>>();
+  private readonly usageRefreshes = new Map<string, "running" | "again">();
   private readonly initialWorkspacePaths: readonly string[];
   private readonly enableNoRepositoryWorkspace: boolean;
   private readonly getWindow: () => BrowserWindow | null;
@@ -1095,6 +1096,7 @@ export class DesktopAppStore implements AppStoreInternals {
         activeView,
         runtimeByWorkspace,
         sessionCommandsBySession: mapToRecord(this.sessionState.sessionCommandsBySession),
+        sessionUsageBySession: mapToRecord(this.sessionState.sessionUsageBySession),
         sessionExtensionUiBySession: this.serializeSessionExtensionUiState(),
         extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(this.extensionCommandCompatibilityByWorkspace),
         lastViewedAtBySession: mapToRecord(this.sessionState.lastViewedAtBySession),
@@ -1307,8 +1309,29 @@ export class DesktopAppStore implements AppStoreInternals {
 
   private async refreshSessionCommands(sessionRef: SessionRef): Promise<void> {
     const key = sessionKey(sessionRef);
+    void this.refreshSessionUsage(sessionRef);
     const commands = await this.driver.getSessionCommands(sessionRef);
     this.sessionState.sessionCommandsBySession.set(key, [...commands]);
+  }
+
+  /** One at a time per thread; a request that comes meanwhile leads to one more at the end. */
+  private async refreshSessionUsage(sessionRef: SessionRef): Promise<void> {
+    const key = sessionKey(sessionRef);
+    if (this.usageRefreshes.has(key)) {
+      this.usageRefreshes.set(key, "again");
+      return;
+    }
+    do {
+      this.usageRefreshes.set(key, "running");
+      const usage = await this.driver.getSessionUsage(sessionRef).catch(() => undefined);
+      if (!this.sessionState.sessionSubscriptions.has(key)) continue;
+      // Without an answer the old figures go: they may be from before a compaction.
+      if (usage) this.sessionState.sessionUsageBySession.set(key, usage);
+      else if (!this.sessionState.sessionUsageBySession.delete(key)) continue;
+      this.state = this.syncDerivedSessionState(this.state, sessionRef);
+      this.emit();
+    } while (this.usageRefreshes.get(key) === "again");
+    this.usageRefreshes.delete(key);
   }
 
   async refreshSessionCommandsFor(sessionRef: SessionRef): Promise<void> {
@@ -1548,6 +1571,7 @@ export class DesktopAppStore implements AppStoreInternals {
       case "sessionClosed":
         this.sessionState.extensionUiBySession.delete(key);
         this.sessionState.sessionCommandsBySession.delete(key);
+        this.sessionState.sessionUsageBySession.delete(key);
         this.sessionState.queuedComposerMessagesBySession.delete(key);
         this.sessionState.queuedComposerEditsBySession.delete(key);
         this.clearPendingAutoTitle(event.sessionRef);
@@ -1617,6 +1641,9 @@ export class DesktopAppStore implements AppStoreInternals {
     const snapshot = this.emit();
     this.publishSelectedTranscriptFor(event.sessionRef);
     await this.emitSessionEvent(event, snapshot);
+    if (event.type === "assistantMessageCompleted" || event.type === "compactionEnded") {
+      void this.refreshSessionUsage(event.sessionRef);
+    }
     if (refreshCommandsAfterApply) {
       await this.refreshSessionCommands(event.sessionRef);
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
@@ -1788,6 +1815,11 @@ export class DesktopAppStore implements AppStoreInternals {
         state.sessionCommandsBySession,
         key,
         this.sessionState.sessionCommandsBySession.get(key),
+      ),
+      sessionUsageBySession: updateRecordValue(
+        state.sessionUsageBySession,
+        key,
+        this.sessionState.sessionUsageBySession.get(key),
       ),
       ...(runtime
         ? {

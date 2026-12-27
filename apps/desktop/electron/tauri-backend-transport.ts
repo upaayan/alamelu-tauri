@@ -131,10 +131,23 @@ process.on("unhandledRejection", (error) => {
   write({ type: "fatal", error: error instanceof Error ? error.message : String(error) });
 });
 
+// Once the app is gone nobody reads the output any more; that must not stop the quit below.
+process.stdout.on("error", () => undefined);
+
+let quitStarted = false;
+/** A second app.quit() would end the backend at once, before pi has saved a login it is renewing. */
+function quitOnce(): void {
+  if (quitStarted) return;
+  quitStarted = true;
+  app.quit();
+}
+
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   void handleLine(line);
 });
+// The app holds this input open while it lives. When it was killed or crashed, quit as if it had asked.
+input.on("close", quitOnce);
 
 async function handleLine(line: string): Promise<void> {
   let message: IncomingMessage;
@@ -146,7 +159,7 @@ async function handleLine(line: string): Promise<void> {
   }
 
   if (message.type === "shutdown") {
-    app.quit();
+    quitOnce();
     return;
   }
   if (message.type === "window-state") {

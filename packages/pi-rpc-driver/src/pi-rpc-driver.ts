@@ -21,6 +21,7 @@ import type {
   SessionTreeNodeSnapshot,
   SessionTranscriptItem,
   SessionTranscriptToolCall,
+  SessionUsage,
   Unsubscribe,
   WorkspaceRef,
 } from "@alamelu-pi/session-driver";
@@ -29,6 +30,7 @@ import { mapRpcEventToSessionDriverEvents } from "./event-mapper.js";
 import type { RpcClient, RpcEvent, RpcResponse } from "./rpc-client.js";
 import { NO_RPC_DEADLINE, spawnPiRpcClient } from "./rpc-client.js";
 import { canonicalizePath, pathContains, validateLabPaths, type LabPathInput, type ValidatedLabPaths } from "./path-guards.js";
+import { addsUp, usageFromStats, usageRows } from "./session-usage.js";
 
 export interface RpcClientLike {
   sendCommand<T extends RpcResponse = RpcResponse>(command: Record<string, unknown>, id?: string, timeoutMs?: number): Promise<T>;
@@ -621,6 +623,24 @@ export class PiRpcDriver implements SessionDriver {
       return response.success && Array.isArray(data?.messages) ? data.messages : undefined;
     } catch {
       // Missing context must not turn a speculative size check into a failed switch.
+      return undefined;
+    }
+  }
+
+  /** Tokens, cost and context of an open thread. No model call; `undefined` when pi or the thread's file gives nothing, or the two differ. */
+  async getSessionUsage(sessionRef: SessionRef): Promise<SessionUsage | undefined> {
+    try {
+      const record = await this.waitForClientRestart(this.requireSession(sessionRef));
+      const response = await record.client.sendCommand({ type: "get_session_stats" }, `usage-${randomUUID()}`);
+      const usage = response.success ? usageFromStats(response.data) : undefined;
+      const file = this.sessionFile(sessionRef.sessionId);
+      if (!usage || !file) return undefined;
+      const rows = usageRows(await fs.promises.readFile(file, "utf8"));
+      if (!addsUp(rows, usage)) return undefined;
+      // pi measures against the model it runs; that is another one while the thread's own is unavailable.
+      const { context: _context, ...withoutContext } = usage;
+      return { ...(record.snapshot.config?.modelUnavailable ? withoutContext : usage), rows };
+    } catch {
       return undefined;
     }
   }

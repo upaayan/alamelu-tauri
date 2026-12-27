@@ -101,3 +101,82 @@ test("backend becomes ready, correlates concurrent calls, and shuts down", { tim
     fs.rmSync(userData, { recursive: true, force: true });
   }
 });
+
+// The app holds the backend's input and output. Both vanish when it is killed or crashes.
+const waysToGo = {
+  "the app is gone": (child) => {
+    child.stdout.destroy();
+    child.stdin.end();
+  },
+  "the app asks twice and is then gone": (child) => {
+    child.stdin.write('{"type":"shutdown"}\n{"type":"shutdown"}\n');
+    child.stdin.end();
+  },
+};
+for (const [name, go] of Object.entries(waysToGo)) {
+  test(`backend and pi end by themselves when ${name}, and pi first saves the login it is renewing`, { timeout: 60_000, skip: process.platform === "win32" }, async (t) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "alamelu-tauri-gone-")));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const dirs = Object.fromEntries(["agent", "home", "work", "state", "sessions"].map((entry) => [entry, path.join(root, entry)]));
+    for (const dir of [...Object.values(dirs), path.join(dirs.agent, "extensions")]) fs.mkdirSync(dir);
+    const renewing = path.join(root, "renewing");
+    const login = path.join(dirs.agent, "auth.json");
+    const saveLogin = (expires) =>
+      fs.writeFileSync(login, JSON.stringify({ slow: { type: "oauth", access: "old", refresh: "old", expires } }), { mode: 0o600 });
+    // A pretend subscription whose renewal takes 3 s, longer than a plain quit waits.
+    fs.writeFileSync(path.join(dirs.agent, "extensions", "slow.ts"), `import fs from "node:fs";
+      export default (pi) => pi.registerProvider("slow", {
+        name: "Slow", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions",
+        models: [{ id: "slow-1", name: "slow-1", reasoning: false, input: ["text"], contextWindow: 8000, maxTokens: 100, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }],
+        oauth: {
+          name: "Slow", login: async () => { throw new Error("not used"); }, getApiKey: (saved) => saved.access,
+          refreshToken: async () => {
+            fs.writeFileSync(${JSON.stringify(renewing)}, String(process.pid));
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            return { access: "new", refresh: "new", expires: Date.now() + 3600000 };
+          },
+        },
+      });`);
+    fs.writeFileSync(path.join(dirs.agent, "settings.json"), JSON.stringify({ defaultProvider: "slow", defaultModel: "slow-1" }));
+    saveLogin(Date.now() + 3_600_000);
+
+    const child = spawn(process.execPath, [path.join(backendDir, "main.cjs")], {
+      cwd: backendDir,
+      env: {
+        PATH: process.env.PATH, HOME: dirs.home, TMPDIR: os.tmpdir(), ALAMELU_TAURI_BACKEND_DIR: backendDir, ALAMELU_TAURI_RESOURCES: backendDir,
+        PI_APP_TEST_MODE: "background", PI_APP_INITIAL_WORKSPACES: dirs.work, PI_APP_USER_DATA_DIR: dirs.state, PI_CODING_AGENT_SESSION_DIR: dirs.sessions,
+        PI_CODING_AGENT_DIR: dirs.agent, PI_GUI_BRAND: "alpi", PI_GUI_PI_BIN: findPi(),
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    t.after(() => child.exitCode === null && child.kill("SIGKILL"));
+    const answers = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const next = (matches) => new Promise((resolve) => {
+      const look = (line) => {
+        const message = JSON.parse(line);
+        if (!matches(message)) return;
+        answers.off("line", look);
+        resolve(message);
+      };
+      answers.on("line", look);
+    });
+    const ask = async (channel, ...args) => {
+      const answer = next((message) => message.type === "response" && message.id === channel);
+      child.stdin.write(`${JSON.stringify({ type: "request", id: channel, channel, args })}\n`);
+      return (await answer).result;
+    };
+    await next((message) => message.type === "ready");
+    const { workspaces } = await ask("alamelu-pi:state-request");
+    await ask("alamelu-pi:create-session", { workspaceId: workspaces.find((entry) => entry.path === dirs.work).id, title: "Open thread" });
+    saveLogin(1);
+    void ask("alamelu-pi:submit-composer", "hello");
+    while (!fs.existsSync(renewing) || !fs.readFileSync(renewing, "utf8")) await new Promise((resolve) => setTimeout(resolve, 50));
+    const pi = Number(fs.readFileSync(renewing, "utf8"));
+
+    const ended = new Promise((resolve) => child.once("exit", resolve));
+    go(child);
+    assert.equal(await ended, 0);
+    assert.equal(JSON.parse(fs.readFileSync(login, "utf8")).slow.refresh, "new", "the renewed login is saved");
+    assert.throws(() => process.kill(pi, 0), { code: "ESRCH" }, "pi has ended");
+  });
+}

@@ -7,6 +7,7 @@ import type {
   SessionDriver,
   SessionRef,
   SessionTreeSnapshot,
+  SessionUsage,
   WorkspaceRef,
   SessionTranscriptItem,
 } from "@alamelu-pi/session-driver";
@@ -39,6 +40,7 @@ export interface DesktopSessionDriver extends SessionDriver {
   removeWorkspace(workspaceId: WorkspaceId): Promise<void>;
   getTranscript(sessionRef: SessionRef): Promise<readonly SessionTranscriptItem[]>;
   getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot>;
+  getSessionUsage(sessionRef: SessionRef): Promise<SessionUsage | undefined>;
   navigateSessionTree(
     sessionRef: SessionRef,
     targetId: string,

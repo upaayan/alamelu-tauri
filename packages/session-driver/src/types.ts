@@ -116,6 +116,33 @@ export interface NavigateSessionTreeResult {
   readonly summaryCreated?: boolean;
 }
 
+/** What a thread's requests used, as pi records it. `cost` is pi's list price, 0 where pi has none. */
+interface SessionUsageCounts {
+  readonly input: number;
+  readonly output: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly cost: number;
+}
+
+/** One model's part of a thread. Without a model: tools and summaries, which pi records no model for. */
+export interface SessionUsageRow extends SessionUsageCounts {
+  readonly provider?: string;
+  readonly modelId?: string;
+  readonly replies: number;
+}
+
+/** How full the model's window is. `tokens` is missing right after a compaction, until the next reply. */
+export interface SessionContextUsage {
+  readonly tokens?: number;
+  readonly window: number;
+}
+
+export interface SessionUsage extends SessionUsageCounts {
+  readonly context?: SessionContextUsage;
+  readonly rows: readonly SessionUsageRow[];
+}
+
 export interface SessionModelSelection {
   readonly provider: string;
   readonly modelId: string;

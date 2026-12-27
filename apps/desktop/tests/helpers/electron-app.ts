@@ -1742,6 +1742,24 @@ export async function seedCompactedModelSwitchSessionFixture(agentDir: string, w
   });
 }
 
+/** The entries pi's own session writer can add to a seeded thread. */
+export interface SeededSession {
+  appendMessage(message: Record<string, unknown>): string;
+  appendModelChange(provider: string, modelId: string): string;
+  appendCompaction(summary: string, firstKeptEntryId: string, tokensBefore: number, details?: unknown, fromHook?: boolean, usage?: unknown): string;
+}
+
+/** A thread filled by the test, seeded where the alpi/rpc desktop finds it. */
+export async function seedSessionFixture(agentDir: string, workspacePath: string, title: string, fill: (session: SeededSession) => void): Promise<void> {
+  const { SessionManager } = await importExternalSessionManager();
+  await withAgentDirEnv(agentDir, async () => {
+    const session = SessionManager.create(workspacePath, join(dirname(agentDir), "sessions"));
+    fill(session);
+    session.appendSessionInfo(title);
+    await registerSeededSessionInCatalog(agentDir, workspacePath, session, title);
+  });
+}
+
 /** Register a seeded session in the catalog the alpi/rpc desktop reads, so the app lists it. */
 async function registerSeededSessionInCatalog(
   agentDir: string,

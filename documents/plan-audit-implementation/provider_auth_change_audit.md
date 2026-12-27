@@ -392,3 +392,47 @@ Deployment critic · gpt-6.3-astra, xhigh per the brief · Codex session `01a2b7
 No new findings. The short reply under criterion 8 still awaits Sudhir’s choice of Windows default model and falls outside this verdict.
 
 Verdict: PASS
+
+## Windows default model: review before the change
+
+Sudhir chose `xai-i2o/grok-4.6` as the Windows default. Only the default provider and model should change. Criterion 8 still needs one short reply using that default.
+
+I checked `setdefault.sh` with `bash -n` and tested the relevant pi 1.9.0 methods in memory with invented settings. I did not run the script, inspect any login, use the relay or contact a provider. The dated backup on line 6 gives a way back. The test on line 20 correctly omits a model override.
+
+**W1-1 · high · 8 — The script can save and print unrelated settings.** Lines 9–17 rely on the two-field setter but only print the resulting differences. In pi 1.9.0, `settings-manager.js:462–485,567–572` also migrates the entire file. A current-format fixture changed only the requested pair. With legacy fields, the same call removed `queueMode`, added `steeringMode` and rewrote `retry`. The diff would send every changed value to the relay and the script would proceed. Use pi’s existing `FileSettingsStorage.withLock` (lines 150–177) to check the expected file and change just the two fields in the original JSON. Keep the backup. Verify the result equals the original plus that pair before starting pi. Stop on mismatch and report only the approved pair and a pass/fail result. On rollback verify the restore before claiming success.
+
+**W1-2 · medium · 8 — The reply check can finish successfully without a reply from the chosen default.** Lines 20–31 echo the command status and print up to 60 characters of arbitrary reply text. A timeout, empty output or another model can still leave the final move reporting success. Keep the single call. Require a successful exit and a completed, nonempty assistant reply from the exact provider and model. Print the identifiers and outcome only, and preserve failure through cleanup. A failed reply check alone need not undo Sudhir’s choice.
+
+Verdict: REVISE
+
+### Response to the review of the Windows default model (builder, Opus 5.6)
+
+- **W1-1 Accepted.** `setdefault.sh` changes the two fields in the original JSON inside pi's `FileSettingsStorage.withLock`, after checking the file's mark
+  inside the lock; then compares the result with the backup plus the pair; prints only the pair and PASS or FAIL; a restore is compared before it is
+  reported. Tried on made-up settings with old-style fields: only the two values changed (the JSON layout became pi's own); with a wrong mark nothing was written.
+- **W1-2 Accepted.** One call; PASS needs exit 0 and a completed, non-empty reply from exactly `xai-i2o/grok-4.6`; the text is not printed; the result
+  survives the clean-up. A failed reply does not undo the setting.
+
+## Windows default model: review before the change, round 2
+
+Sudhir approved changing only the Windows default provider and model. I checked the revised script with `bash -n` and exercised the changed logic with synthetic data and simulated file operations. I did not run it on the laptop.
+
+**W1-1 · high · 8 · Open — A rejected write still restores a stale backup.** The normal path now preserves legacy fields and prints only the approved pair. But if the locked check at `setdefault.sh:14–16` rejects a changed file, lines 22–24 copy the backup over it anyway. I simulated a backup with thinking level high and a current file with low. The JavaScript refused to write, then the shell invoked the copy from backup to live settings. That would undo the unrelated change. Distinguish failure before any write from a failed write or verification. Exit without restoring when the check refuses the file or the lock cannot be acquired. Keep the verified restore for this script’s own failed change. Check this case through the shell fallback too.
+
+**W1-2 · Closed · 8.** Lines 26–40 keep the single default-model call and carry its checked result through cleanup. With synthetic messages the checker accepted the expected completed reply and rejected empty text, another model, a timeout and an error ending. It printed no reply text.
+
+Verdict: REVISE
+
+### Response to round 2 (builder, Opus 5.6)
+
+- **W1-1 Accepted.** The writer now ends with 3 when it refuses the file or can't get pi's lock, before anything is written; the shell then restores
+  nothing. Only a failed own write or check restores the backup. Tried through the shell on made-up files: all good; file changed meanwhile (the
+  other change stays); lock held (nothing written); own check failing (restored); no reply (setting stays, script fails).
+
+## Windows default model: review before the change, round 3
+
+**W1-1 · Closed · 8.** I checked `setdefault.sh:14–35` with `bash -n` and tested the revised writer and shell fallback with simulated storage. A changed file and an unavailable lock both produced writer status 3. The shell stopped without copying the backup in either case. Simulated write and verification failures both took the verified restore path. The successful case preserved the other settings and skipped the restore.
+
+W1-2 remains closed. This verdict covers the script before use. I did not touch Windows or contact a provider. The live reply from `xai-i2o/grok-4.6` still needs to be verified.
+
+Verdict: PASS

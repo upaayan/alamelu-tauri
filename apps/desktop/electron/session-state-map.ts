@@ -1,4 +1,4 @@
-import type { SessionConfig } from "@alamelu-pi/session-driver";
+import type { SessionConfig, SessionUsage } from "@alamelu-pi/session-driver";
 import { createEmptyExtensionUiState as createBaseExtensionUiState, type ExtensionUiState } from "@alamelu-pi/session-driver";
 import type { RuntimeCommandRecord } from "@alamelu-pi/session-driver/runtime-types";
 import type {
@@ -48,6 +48,7 @@ export class SessionStateMap {
   readonly compactingSinceBySession = new Map<string, string>();
   readonly activeCompactionActivityBySession = new Map<string, string>();
   readonly sessionCommandsBySession = new Map<string, RuntimeCommandRecord[]>();
+  readonly sessionUsageBySession = new Map<string, SessionUsage>();
   readonly extensionUiBySession = new Map<string, MutableSessionExtensionUiState>();
   readonly pendingAutoTitleBySession = new Map<string, PendingAutoTitle>();
   readonly loadedTranscriptKeys = new Set<string>();
@@ -83,6 +84,7 @@ export class SessionStateMap {
     this.lastViewedAtBySession.delete(key);
     this.sessionErrorsBySession.delete(key);
     this.sessionCommandsBySession.delete(key);
+    this.sessionUsageBySession.delete(key);
     this.extensionUiBySession.delete(key);
     this.pendingAutoTitleBySession.delete(key);
     pendingAutoTitle?.cancel();

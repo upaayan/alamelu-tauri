@@ -1,4 +1,4 @@
-import type { HostUiRequest, SessionConfig } from "@alamelu-pi/session-driver";
+import type { HostUiRequest, SessionConfig, SessionUsage } from "@alamelu-pi/session-driver";
 import type { ModelSettingsSnapshot, RuntimeCommandRecord, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 export type SessionStatus = "idle" | "running" | "failed";
 export type { SessionRole, TranscriptMessage } from "./timeline-types";
@@ -170,6 +170,8 @@ export interface DesktopAppState {
   readonly editingQueuedMessageId?: string;
   readonly runtimeByWorkspace: Readonly<Record<string, RuntimeSnapshot>>;
   readonly sessionCommandsBySession: Readonly<Record<string, readonly RuntimeCommandRecord[]>>;
+  /** What each open thread used so far. Read from pi, never stored. */
+  readonly sessionUsageBySession: Readonly<Record<string, SessionUsage>>;
   readonly sessionExtensionUiBySession: Readonly<Record<string, SessionExtensionUiStateRecord>>;
   readonly extensionCommandCompatibilityByWorkspace: Readonly<Record<string, readonly ExtensionCommandCompatibilityRecord[]>>;
   readonly notificationPreferences: NotificationPreferences;
@@ -220,6 +222,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     queuedComposerMessages: [],
     runtimeByWorkspace: {},
     sessionCommandsBySession: {},
+    sessionUsageBySession: {},
     sessionExtensionUiBySession: {},
     extensionCommandCompatibilityByWorkspace: {},
     notificationPreferences: {

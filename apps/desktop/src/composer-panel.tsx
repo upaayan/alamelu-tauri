@@ -1,4 +1,5 @@
 import { type ClipboardEvent, type Dispatch, type DragEvent, type KeyboardEvent, type RefObject, type SetStateAction } from "react";
+import type { SessionUsage } from "@alamelu-pi/session-driver";
 import type { RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import type { ComposerAttachment, QueuedComposerMessage, SessionRecord } from "./desktop-state";
 import { ArrowUpIcon, PlusIcon, StopSquareIcon } from "./icons";
@@ -12,12 +13,14 @@ import { ComposerSurface } from "./composer-surface";
 import { ModelOnboardingNoticeBanner } from "./model-onboarding-notice";
 import type { ModelOnboardingState, ModelOnboardingSettingsSection } from "./model-onboarding";
 import { ModelSelector } from "./model-selector";
+import { ThreadUsageLine } from "./thread-usage-line";
 import type { ExtensionDockModel } from "./extension-session-ui";
 
 interface ComposerPanelProps {
   readonly selectedSession: SessionRecord;
   readonly lastError?: string;
   readonly runtime?: RuntimeSnapshot;
+  readonly usage?: SessionUsage;
   readonly activeSlashCommand?: ComposerSlashCommand;
   readonly activeSlashCommandMeta?: string;
   readonly composerDraft: string;
@@ -72,6 +75,7 @@ export function ComposerPanel({
   selectedSession,
   lastError,
   runtime,
+  usage,
   activeSlashCommand,
   activeSlashCommandMeta,
   composerDraft,
@@ -227,6 +231,7 @@ export function ComposerPanel({
                   </button>
                 </div>
               </div>
+              <ThreadUsageLine runtime={runtime} usage={usage} />
             </div>
           )}
         />

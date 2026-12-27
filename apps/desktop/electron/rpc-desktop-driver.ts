@@ -18,6 +18,7 @@ import {
   type SessionTranscriptItem,
   type SessionTranscriptMessage,
   type SessionTreeSnapshot,
+  type SessionUsage,
   type SyncWorkspaceResult,
   type Unsubscribe,
   type WorkspaceRef,
@@ -145,6 +146,10 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
 
   getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
     return this.rpc.getSessionTree(sessionRef);
+  }
+
+  getSessionUsage(sessionRef: SessionRef): Promise<SessionUsage | undefined> {
+    return this.rpc.getSessionUsage(sessionRef);
   }
 
   navigateSessionTree(
