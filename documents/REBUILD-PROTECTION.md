@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from commit `3859c26`, pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from commit `e918e6b`, pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
@@ -262,6 +262,20 @@ gone (killed or crashed), its backend and pi end by themselves. What to keep in 
 
 Criteria, plan, audit and results: `documents/plan-audit-implementation/usage_per_thread_{criteria,plan,audit,implementation}.md`. For Sudhir:
 the part "Usage per thread" in `documents/provider_login_guide.html`.
+
+## Release 2026-12-27 (night) — model presets; still pi 1.9.0 + stock adapter 0.5.3
+
+Commit `e918e6b`. Favourites beside the model name: one click sets account, model and thinking level. What to keep in mind when changing or upgrading:
+
+- **The list is in the app's own `ui-state.json`** (`modelPresets`), on each machine by itself, never in pi's files. An older app version starts without the
+  presets and **writes the file without them**, so copy `ui-state.json` before going back.
+- **The model goes first, then the level:** pi sets a level of its own when the model changes. Until both are done the window sends nothing in that thread.
+- **The levels of each model come from pi** (`AgentSession.prototype.getAvailableThinkingLevels` in `pi-auth-helper.ts`). If pi stops giving them, no preset is greyed for its
+  level and pi quietly uses a level the model supports. After an upgrade the test "tells the thinking levels that pi has for each model" in `external-pi-auth-bridge.test.mjs` shows it.
+- **Core window tests in three parts at once** (`--shard=1/3` to `3/3`). Four overload the Mac, and tests that wait 5 s for pi then fail one at a time.
+
+Criteria, plan, audit and results: `documents/plan-audit-implementation/model_presets_{criteria,plan,audit,implementation}.md`. For Sudhir:
+the part "Model presets" in `documents/provider_login_guide.html`.
 
 ## Connection, copies and cleanup
 

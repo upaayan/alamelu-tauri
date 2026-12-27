@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Alamelu Pi: provider logins and usage per thread</title>
+<title>Alamelu Pi: provider logins, usage per thread and model presets</title>
 <style>
   :root { color-scheme: light dark; --ink: #1c1d20; --soft: #5b5f66; --line: #d9dbe0; --page: #ffffff; --tint: #f4f5f7; }
   @media (prefers-color-scheme: dark) { :root { --ink: #eceded; --soft: #a5a9b0; --line: #3a3c42; --page: #1b1c1f; --tint: #26282c; } }
@@ -20,7 +20,7 @@
 </head>
 <body>
 <main>
-<h1>Alamelu Pi: provider logins and usage per thread</h1>
+<h1>Alamelu Pi: provider logins, usage per thread and model presets</h1>
 <p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows.</p>
 
 <h2>What changed</h2>
@@ -86,6 +86,35 @@
 
 <h2>Also fixed</h2>
 <p>If the app crashes or is killed, the pi processes behind it now end by themselves, usually in a few seconds. It can take longer if pi is just saving a renewed login. Before, they stayed running.</p>
+
+<h1 id="presets" class="part">Model presets</h1>
+<p class="soft">Your favourites, right beside the model name at the message box. Same on the Mac and on Windows.</p>
+<p>A preset keeps the account, the model and the thinking level under a name you choose. One click sets all three. There are none yet: I made none for you.</p>
+
+<h2>What to try, on both</h2>
+<table>
+  <tr><th>Do this</th><th>You should see</th></tr>
+  <tr><td>Open a thread with an empty message box. Click <b class="k">Save as preset</b> beside the model name.</td><td>A name is suggested. Type your own if you like, then Save. The preset in use has a shaded background.</td></tr>
+  <tr><td>With the message box still empty, pick another model and thinking level and save a second one. Then type something and click between the two.</td><td>Account, model and thinking level change together, and one line in the thread says so. What you typed stays, and nothing is sent.</td></tr>
+  <tr><td>Open the new-thread window.</td><td>The same presets. A click fills in the choices for the new thread.</td></tr>
+  <tr><td>Settings &gt; Models, group “Presets”.</td><td>Rename, move up or down, delete. No thread changes.</td></tr>
+  <tr><td>Switch a preset’s model off in Settings &gt; Models, and look at the message box.</td><td>The preset is grey. Rest the mouse on it to read why. Switch the model on again and it works.</td></tr>
+  <tr><td>While a reply is running:</td><td>Presets can’t be clicked, like the model picker.</td></tr>
+</table>
+
+<h2>What I chose for you</h2>
+<p>Tell me if you want any of these changed.</p>
+<ol>
+  <li><b>Account means the login in pi.</b> Your <b class="k">xai</b>, <b class="k">xai2</b> and <b class="k">xai-i2o</b> seats can each have their own preset.</li>
+  <li><b>A preset is never swapped for something else.</b> It goes grey if the provider is not connected, pi no longer offers the model, the model is switched off, it lacks that thinking level, or the thread is too long for it. If the app only finds out when you click, it tells you why and keeps your current model.</li>
+  <li><b>Only levels a model has are saved.</b> pi quietly uses another level when a model lacks the one you ask for. The app tells you to pick another one first. A model without thinking is saved with “off”.</li>
+  <li><b>Sending waits for the switch.</b> For the moment a switch takes, that thread sends nothing, so a message can’t go out with the new model and the old thinking level.</li>
+  <li><b>Two presets can’t have the same name,</b> also not with other capitals.</li>
+  <li><b>Each machine keeps its own list.</b> It holds names only, no login or key. pi’s own default model and thinking level stay as they are.</li>
+</ol>
+
+<h2>Good to know</h2>
+<p>In an existing thread, changing the thinking level by hand clears a message you have started. It always did. A preset doesn’t.</p>
 </main>
 </body>
 </html>

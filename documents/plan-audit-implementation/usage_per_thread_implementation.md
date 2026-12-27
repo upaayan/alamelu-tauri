@@ -111,3 +111,10 @@ thread", and its note on the xAI logins on Windows is gone because Sudhir has si
 on Alamelu Pi's versions replaced (new: `mem_fb9fcbd75d92`, global like the old one; `memory_check`: OK); the maintenance kits on the Mac, in WSL and on Windows synced: 32 files each, one
 changed (`REBUILD-PROTECTION.md`), all equal to the manifest; the adapter check from the WSL copy: PASS, stock 0.5.3. My temporary files on the laptop are in WSL's trash
 (`alpi-temp-20261227-usage`); no relay objects of mine are left.
+
+## Correction (27 Dec 2026, 22:40)
+
+The 12,518 files in Verification Round 2 are the threads of pi on the command line (`~/.pi/agent/sessions`). The app keeps its own threads in
+`~/Library/Application Support/Alamelu Pi/sessions`. Checked the same way afterwards: 2,208 files, 2,208 equal, 0 different, no file changed; 76 of them have no reply yet.
+"Threads the same" in the installation table is the app's list (number, folders, mark). On the Mac, a thread's file gets one hidden entry whenever pi starts for it: Sudhir's repo-memory
+extension for pi (`~/.pi/agent/extensions/repomem.ts`) writes its text then. That is so with every version of the app. WSL doesn't have the extension.

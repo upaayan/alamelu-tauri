@@ -55,3 +55,34 @@ Pictures: `/private/tmp/alpi-next/presets-thread.png`, `presets-new.png`, `prese
 the same in content before the first save and after the restart.
 
 After I2-1 (one word in `model-presets-bar.tsx`: a level the model doesn't have marks no preset): types clean, `model-presets.test.mjs` 4 passed, `model-presets.spec.ts` 3 passed.
+
+## Installation (27 Dec 2026, 22:33 to 22:46)
+
+**One commit, both machines:** `e918e6b` on `main`, pushed. GitHub "Native builds" run `52142137809` on that commit: both compatibility jobs and the Windows AMD64 build succeeded.
+Its Mac app job was still waiting for a machine; the same job of the run before (`52134902920`) was cancelled by GitHub after 15 minutes because no Mac machine was free. The Mac app doesn't come from there.
+
+| | Mac | Windows + WSL |
+| --- | --- | --- |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | the run's installer, sha256 `e3051f72...47629636`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `3ee5776e1dc6db00...ab80e7573` | the same `3ee5776e1dc6db00...ab80e7573` |
+| Signature | valid, "Alamelu Pi Local Code Signing", hardened runtime | not signed, as before |
+| pi and adapter | not touched: 1.9.0, stock 0.5.3 | not touched: 1.9.0, stock 0.5.3 |
+| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | 6, 0 archived, 4 folders, list mark `48f30aa396ea`: same; thread files and window state unchanged by the installer |
+| Login, settings and model files | `a7583f2a9bd4`, `46bd4b7409c0`, `3ffed7b94fd4`: same | `3914362e052a`, `aa2a18773830`, `9b0e5a9a0244`: same |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-presets-20261227` | `Alamelu Pi Maintenance\app-before-presets-20261227` |
+| **"Save as preset" on a thread he already had** | beside "Google AI Ultra plan · gemini-4-neon xhigh" | beside "Meta · Meta Muse Spark 1.3 Contributor high" |
+| Presets made for him | none | none |
+
+The Mac app was closed before, was opened in the background for the look, and was quit normally afterwards: all 3 processes ended within 3 s. The Windows window was the one I had opened at 21:41; its six
+threads were idle, it was closed normally, and the unsent draft (8 characters) is still there. The new app is open there since 22:45. Pictures: `/private/tmp/alpi-next/presets-mac-installed.png`,
+`/private/tmp/alpi-wsl/window3.png` (cut off by the laptop's screen scaling; the names were read through Windows' own accessibility interface).
+
+**Seen on the way, not part of this work and not changed:** on the Mac, Sudhir's repo-memory extension for pi (`~/.pi/agent/extensions/repomem.ts`) writes its text, about 39,000 characters, into a thread every time
+pi starts for that thread (opening it after a start of the app, for example), hidden from view but part of what the model reads. My three openings today added three such entries to the thread that was open ("Update LLM Costs Dashboard", which has ten). It is so with every
+version of the app, and in pi on the command line. WSL doesn't have the extension. Put to Sudhir with a proposal.
+
+**Records:** `REBUILD-PROTECTION.md` (new section, last verified release); the guide `documents/provider_login_guide.html` has the part "Model presets" (wording corrected after D1-1 to D1-3); the repo-memory card on Alamelu Pi's versions replaced (new:
+`mem_87b44b45d804`, global like the old one; `memory_check`: OK); the maintenance kits on the Mac, in WSL and on Windows synced: 32 files each, one changed (`REBUILD-PROTECTION.md`), all equal to the manifest, and again after D1-4; the adapter check from the WSL copy: PASS, stock 0.5.3. My temporary files on the laptop are in
+WSL's trash (`alpi-temp-20261227-presets`); no relay objects of mine are left.
+
+Of the old app copies, only the last one stays on each machine (`before-presets-20261227`); my two older ones of the same day (`before-provider-auth`, `before-usage`) are in the Trash on both.

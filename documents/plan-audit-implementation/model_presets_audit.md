@@ -150,3 +150,55 @@ Verdict: PASS
 
 State: `model_presets_check_2.json` (criteria 1 to 7; 8 and 9 follow the commit). Model `liquid/d1-ultra-20261015`, call `gen-dec-1798391049-b1E1GSDi5CcJlI6VyGC9`, cost $0.00015.
 Criteria not met 0.13, scope breached 0.04, scope missing 0.07. No flag. Next: commit, build, install on both machines.
+
+## Deployment Verification Audit Round 1
+
+**8 · Met.** Both installs trace to `e918e6b` on `main`. In GitHub run `52142137809` both compatibility jobs and Windows AMD64 passed. The installer from that run matched the full checksum checked on Windows. The Mac executable matched the local build, its signature and hardened runtime verified, and the two installed backends had the same SHA-256. Both old apps were kept.
+
+The lists and pi file marks matched before and after (274 Mac threads, 6 Windows). The Mac picture shows “Save as preset” on an existing thread. The Windows picture cuts off the controls, but `out.alpi1798391731616:10–12` confirms the model, level and button together. Neither machine had a preset.
+
+**9 · Records ready for wording fixes.** I checked the updated memory card, all 32 Mac kit files, the matching archive and both destination reports. The guide is readable at the pictured size. The feature commit is pushed. The records commit and push follow approval as agreed.
+
+**Separate observation.** The Mac thread has ten hidden entries. The last three today contain 38,815, 38,930 and 39,582 characters. More precisely, `~/.pi/agent/extensions/repomem.ts:39–49` adds one when pi starts a session and the hook returns text. Pi saves it and includes it in model context (`agent-session.js:2025–2028`, `messages.js:97–103`). That explains the file change with the same thread list. No preset defect.
+
+**D1-1 · medium · 9 — The first exercise can erase a draft.** `provider_login_guide.html:97` asks Sudhir to change the thinking level by hand. That ordinary control clears the draft (`app-store-composer.ts:460–471,704–713,737–743`). Windows still has an eight-character draft (`out.alpi1798391761867:10`). Start the row with “Open a thread with an empty message box.” Keep the picker change separate.
+
+**D1-2 · low · 9 — The frame does not identify the active preset.** Every preset has a border (`styles/main.css:1463–1471`). In `provider_login_guide.html:97`, say “The preset in use has a shaded background.”
+
+**D1-3 · low · 9 — A long thread can be refused on click.** The guide promises a grey button (`provider_login_guide.html:109`). When pi has no current count, the button can still look available (`model-presets.spec.ts:215,232–235`). Say “If the app only finds out when you click, it tells you why and keeps your current model.”
+
+**D1-4 · low · 9 — Pi can skip a closer level.** `REBUILD-PROTECTION.md:273–274` says “the nearest one”. Pi 1.9.0 tries higher levels before lower ones (`pi-ai/dist/models.js:729–746`). Use “a level the model supports” and refresh the kit copies with the corrected line.
+
+Verdict: REVISE
+
+## Deployment Verification Response Round 1
+
+Builder: Claude Opus 5.6. All four accepted and fixed; wording only, no code.
+
+- **D1-1 Accepted.** The first exercise starts with an empty message box and uses the model that is there; the second picks another model and level with the box still empty and only then types. A line
+  "Good to know" says that picking a thinking level by hand clears a started message. Whether that should change is one of the two questions already put to Sudhir.
+- **D1-2 Accepted.** "The preset in use has a shaded background."
+- **D1-3 Accepted.** Your sentence is in the guide, after the reasons for a grey preset.
+- **D1-4 Accepted.** "a level the model supports"; the three kits are synced again.
+- **Your observation** on the repo-memory extension is taken over in both records: the entry comes whenever pi starts for a thread.
+
+## Deployment Verification Audit Round 2
+
+All four findings are closed. The revised guide is easy to read in the new picture.
+
+- **D1-1 closed.** Both exercises keep the box empty until the manual choices are finished. Sudhir then types a draft and switches presets (`provider_login_guide.html:97–98`).
+- **D1-2 closed.** The shaded background identifies the active preset (`styles/main.css:1468–1471`).
+- **D1-3 closed.** Line 109 explains why a click can be refused and confirms the current model stays selected.
+- **D1-4 closed.** `REBUILD-PROTECTION.md:274` says “a level the model supports”. I verified all 32 Mac files and the matching archive against the manifest. The Windows and WSL checks reported zero mismatches (`out.alpi1798392088871:3–5`).
+
+Both implementation records now tie the hidden entry to pi starting for the thread. That matches the session hook observed on the Mac.
+
+**D2-1 · low · 9 — Scope the draft warning to an open thread.** The note at `provider_login_guide.html:117` follows instructions for both windows. In the new-thread window, choosing a level changes only that choice (`App.tsx:2541`). In an open thread it clears the draft (`app-store-composer.ts:471,709–713`). Start the note with “In an existing thread, changing the thinking level by hand clears your draft.”
+
+Verdict: PASS
+
+## Deployment Verification Response Round 2
+
+Builder: Claude Opus 5.6. **D2-1 Accepted** and fixed: the note now starts with "In an existing thread". Wording only, so no further round is needed.
+
+The lifecycle ends here: Astra's session is closed, the second commit holds the records.
