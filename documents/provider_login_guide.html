@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alamelu Pi: provider logins</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1c1d20; --soft: #5b5f66; --line: #d9dbe0; --page: #ffffff; --tint: #f4f5f7; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #eceded; --soft: #a5a9b0; --line: #3a3c42; --page: #1b1c1f; --tint: #26282c; } }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; } h2 { font-size: 18px; margin: 28px 0 8px; }
+  p { margin: 0 0 10px; } .soft { color: var(--soft); }
+  table { width: 100%; border-collapse: collapse; } th, td { text-align: left; vertical-align: top; padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); }
+  th { font-size: 13px; color: var(--soft); font-weight: 600; } td:first-child { width: 47%; }
+  b.k { font-weight: 600; background: var(--tint); padding: 1px 3px; border-radius: 4px; white-space: nowrap; }
+  ol, ul { margin: 0; padding-left: 20px; } li { margin-bottom: 7px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Alamelu Pi: provider logins</h1>
+<p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows.</p>
+
+<h2>What changed</h2>
+<ul>
+  <li>Every provider has one main button in Settings &gt; Providers: <b class="k">Connect</b>, or <b class="k">Change Auth</b> once a login is saved in pi. <b class="k">Log out</b> is separate.</li>
+  <li>“Connected” is gone. It only meant that something was saved. The line now says what is known: saved, working, or not working and why.</li>
+  <li><b class="k">Test</b> tells you if a login really works.</li>
+  <li>Open threads use a changed login from the next message. No restart needed.</li>
+  <li>Windows now has the same pi (1.9.0) and Cursor adapter (0.5.3) as the Mac.</li>
+</ul>
+
+<h2>First, on the Windows laptop</h2>
+<p>Your xAI logins there are from August and xAI no longer accepts them. Test says “not working: login rejected” until you press <b class="k">Change Auth</b> on each one you want there and sign in. Cursor works there already. The logins on your Mac are separate and fine.</p>
+
+<h2>What to try, on both</h2>
+<table>
+  <tr><th>Do this</th><th>You should see</th></tr>
+  <tr><td>Click “Alamelu Pi” at the top left, then Settings, then Providers.</td><td>Your logins under “Configured”, each marked “Subscription · saved, not tested” or “API key · saved, not tested”. A key that comes from outside pi says “Environment variable” or “Configured externally” instead; it has Test, but no Change Auth or Log out.</td></tr>
+  <tr><td>Press <b class="k">Test</b> on “xAI SuperGrok i2o”, then on “Cursor”.</td><td>“working, tested” with the time. The first takes about 2 seconds, Cursor 20 to 30. On Windows, xAI shows this only after you have signed in there.</td></tr>
+  <tr><td>Press <b class="k">Change Auth</b> on “Cursor”, then Cancel.</td><td>The window closes. The login and its test result are as before.</td></tr>
+  <tr><td>Next time a login really needs changing: <b class="k">Change Auth</b>, finish it, go back to an open thread and send a message.</td><td>The reply comes on the new login, in the same thread.</td></tr>
+</table>
+
+<h2>If you log out of a provider that a thread uses</h2>
+<p>The thread says its model isn’t available, keeps your typed message and sends nothing. Reconnect the provider or pick another model. It never moves to another model by itself.</p>
+
+<h2>What I chose for you</h2>
+<p>Tell me if you want any of these changed.</p>
+<ol>
+  <li><b>A test runs only when you press it.</b> It sends one tiny message, so it uses a little of that plan or key.</li>
+  <li><b>The result is forgotten</b> when the login changes and when the app closes.</li>
+  <li><b>Test picks a small model:</b> your default if it belongs to that provider, Cursor’s own “auto”, otherwise the cheapest one, first among the models you added for that provider yourself.</li>
+  <li><b>It waits up to 2 minutes</b> before saying “no answer in time”, because Cursor can be slow to start.</li>
+  <li><b>Quitting can take up to 20 seconds</b> if pi is just renewing a subscription. Normally it takes about 3, as before. Stopping pi in the middle would lose that login.</li>
+</ol>
+</main>
+</body>
+</html>

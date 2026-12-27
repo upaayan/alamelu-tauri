@@ -2,10 +2,38 @@
 
 Start with [the canonical rebuild protection checklist](REBUILD-PROTECTION.md). It includes tracked version-specific adapter patches, Mac/WSL runtime check commands, pre-Rust CI gates, and recovery after package reinstalls. The historical evidence below does not replace those gates.
 
-Mac, since 2026-11-07: Homebrew pi (`brew install pi-coding-agent`), with no launcher re-point and no Luna extension (the
-app no longer ships it). Everything below about the launcher and the Luna check applies to WSL only. A Windows app built
-from this source no longer loads the Luna extension either; WSL's re-pointed launcher is then unnecessary but harmless,
-so leave it.
+Mac, since 2026-11-07: Homebrew pi (`brew install pi-coding-agent`), nothing to re-point.
+
+## WSL since 2026-12-27: pi 1.9.0, adapter 0.5.3, its own Node 24
+
+| What | Where |
+| --- | --- |
+| Runtime set | `/home/ubuntu/.local/share/alamelu-pi-runtime/1.9.0/` with `node/` (24.24.0) and `pi/` (1.9.0) |
+| The one link | `/home/ubuntu/.playground/sudhir-codex-toolchain/bin/pi` -> that set's `dist/cli.js`, whose first line names the set's own Node |
+| Cursor adapter | `/home/ubuntu/.pi/agent/npm` (stock 0.5.3; it needs Node 24) |
+| Kept for going back | the old link in `alamelu-pi-runtime/old-link.txt`, pi 0.85.1 in the toolchain folder, adapter 0.3.6 in `~/.pi/agent/npm.before-pi-1.9.0` |
+| Not touched | the toolchain's own Node 22, which other tools use; logins, settings, `models.json`, threads |
+
+**Next upgrade, the same way:** put the new pi and a fitting Node into `alamelu-pi-runtime/<version>`, install the adapter into a separate
+folder, and test there with a private agent folder. Its `auth.json` may hold only `!command` entries that read a key from the live file,
+never a copy of a subscription login. Then close the app, write down the hashes of logins, settings and threads, re-point the link, swap the
+`npm` folder and compare the hashes. Do not use `npm install -g` in the toolchain folder.
+
+**Check after it:** start the installed `backend\main.cjs` with Windows' own Node and a private data folder, as the app does
+(`PI_GUI_PI_BIN` is `C:\Windows\System32\wsl.exe`, `PI_CODING_AGENT_DIR` the `\\wsl.localhost\...` path of `~/.pi/agent`), and list the
+sign-ins: `xai2` and `xai-i2o` by subscription, `cursor` by key.
+
+**Going back** (app closed):
+
+```bash
+A=/home/ubuntu/.pi/agent; T=/home/ubuntu/.local/share/alamelu-pi-runtime; BIN=/home/ubuntu/.playground/sudhir-codex-toolchain/bin
+ln -s "$(cat "$T/old-link.txt")" "$BIN/pi.new" && mv -T "$BIN/pi.new" "$BIN/pi"
+mv "$A/npm" "$A/npm.pi-1.9.0" && mv "$A/npm.before-pi-1.9.0" "$A/npm"
+```
+
+`~/.pi/agent/settings.json` also names `../../playground/pi-web-access`, a folder that does not exist in WSL. pi skips it without an error.
+
+Everything below is history: pi 0.85.1 and its launcher, the Luna extension and the patched adapter 0.3.6.
 
 ## 2026-09-14: Pi 0.85.1 extension startup failure
 
@@ -43,7 +71,7 @@ unbundled entry point**, retaining the extension and its access to the active
 provider implementation. Merely suppressing the extension error would lose the
 Luna recovery behavior.
 
-## Installed WSL state
+## Installed WSL state until 2026-12-27
 
 - Node: `22.23.1` (meets Pi's `>=22.19.0` requirement).
 - Pi package: `/home/ubuntu/.playground/sudhir-codex-toolchain/lib/node_modules/@earendil-works/pi-coding-agent`, version `0.85.1`.
@@ -58,7 +86,7 @@ in isolation before activation. No application binary, extension code, provider
 configuration, or authentication was replaced by the repair. No Rust build or
 Windows installer was needed.
 
-## Required upgrade check
+## Upgrade check for apps that shipped the Luna extension (history)
 
 `npm install -g` can reset the launcher to the bundled entry point. Check the
 **resolved launcher and the installed app extension**, not just the package

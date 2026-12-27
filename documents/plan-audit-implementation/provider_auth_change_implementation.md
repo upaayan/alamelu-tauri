@@ -148,3 +148,35 @@ pass 2, fail 0. So every unit test file has run on the final code: 68 + 13 + 2, 
 | 9 Existing tests | Gate, 83 Rust-free unit and helper tests, 87 driver tests, 8 Rust tests, core window tests: Verification Rounds 1 to 4 |
 
 Criteria 10, 11 and 12 follow with the installation and have their own audit.
+
+## Installation (27 Dec 2026)
+
+**One commit, both machines:** `1061091` on `main`, pushed. GitHub "Native builds" run `52119293175` on that commit: both compatibility jobs
+(Windows, macOS), the Windows AMD64 build and the macOS Apple Silicon build all succeeded.
+
+| | Mac | Windows + WSL |
+| --- | --- | --- |
+| Installed from | local build of the commit | the run's installer, sha256 `2a9a359e...0a751`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `f94311eb39545f98...bbd1c3` | the same `f94311eb39545f98...bbd1c3` |
+| Signature | valid, "Alamelu Pi Local Code Signing", hardened runtime | not signed, as before |
+| pi and adapter | 1.9.0 (Homebrew), stock 0.5.3 | 1.9.0 with its own Node 24, stock 0.5.3 (checker with `--baseline`: PASS); the toolchain's Node is still v22.23.1 |
+| Logins, settings, models | marks unchanged: `a7583f2a9bd4`, `46bd4b7409c0`, `3ffed7b94fd4` | 27 files marked before the switch (logins, settings, models, every thread): all unchanged after it |
+| Threads | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`, before and after | thread files and window state unchanged by the installer |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-provider-auth-20261227` | `Alamelu Pi Maintenance\app-before-provider-auth-20261227` |
+
+**Tried on the installed Mac app, each step of the guide:** the Providers list; Test on "xAI SuperGrok i2o" (working, 19:30) and on Cursor
+(working, 19:31); Change Auth on Cursor, then Cancel (login file unchanged, result kept). With a private folder and a made-up provider: a
+thread open, Change Auth, and its next message used the new login; after a log-out the thread said its model isn't available, kept the
+draft and could not send.
+
+**Through the installed Windows backend, with his real pi folder:**
+
+- Sign-ins offered: `xai2` subscription, `xai-i2o` subscription, `cursor` key. 49 providers, 753 models, no error.
+- Test on Cursor: working, model `auto`, 28 s.
+- Test on `xai-i2o`: "login rejected". pi itself says the same there: `invalid_grant: Invalid or unknown refresh token`, also for `xai`. The
+  xAI logins in WSL were last renewed in August. That is the honest answer, and Sudhir signs in there once with Change Auth.
+- Logins, settings and models unchanged after both.
+
+**Records:** `REBUILD-PROTECTION.md`, `PI-UPGRADE-WINDOWS.md` and `AGENTS.md` updated; the repo-memory card on Pi versions replaced (new:
+`mem_cc250f51e351`, global like the old one); the Mac maintenance kit synced (2 of 32 files changed, its protection test: 8 tests, OK).
+The guide is `documents/provider_login_guide.html`.

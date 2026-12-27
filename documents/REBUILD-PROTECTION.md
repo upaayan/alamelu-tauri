@@ -1,8 +1,8 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release:
-Mac 2026-11-07, Homebrew pi 1.5.0 + stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Windows/WSL is **pending**: still
-Pi 0.85.1 + adapter 0.3.6; its upgrade was deferred by the owner on 2026-09-23. The app uses external Pi; rebuilding Tauri does not preserve
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from one commit, pi 1.9.0 +
+stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
+[the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
 and the app source fixes in the same Git checkout used by GitHub Actions.
 
@@ -14,9 +14,10 @@ and the app source fixes in the same Git checkout used by GitHub Actions.
 | Repeated compactions | Count current message content, not archived history, usage metadata or base64 | 8 preflight and 9 RPC tree/compaction regressions in that gate |
 | Losing the composer/driver integration | Await current messages and pass them to the estimator | Integration wiring checks in that gate |
 | `brew upgrade pi-coding-agent` (Mac, since 2026-11-07) | Nothing to re-point; reopen Alamelu Pi so it uses the new version's folder | `pi --version`; reopen the app |
-| `npm install -g` of Pi (WSL) | For 0.85.1 retain the unbundled `dist/cli.js` launcher (npm resets it to `dist/bundle/cli.js`) | Actual launcher + installed Luna extension RPC check |
-| Reinstall of `pi-cursor-sdk` (WSL; the Mac runs stock 0.5.3 since 2026-11-07) | No Pi tool bridge or escaped tool call during summaries (0.5.x: upstream runs compaction/tree summaries in a tool-less summary agent; earlier: omitted/empty tools mean no bridge) | Version-specific patch, hash check, adapter tests (14 on 0.1.60/0.3.6, 49 on 0.3.10, 47 on 0.5.3) and live checks |
-| Windows source-only adapter patch | 0.3.6 loads `dist/index.js`; patch all three source AND three compiled files | Manifest loader and all six hashes checked |
+| New pi in WSL (since 2026-12-27) | Install it into a new folder `~/.local/share/alamelu-pi-runtime/<version>` with its own Node, then re-point the one link. Never `npm install -g` into the toolchain folder: other tools use that Node | `pi --version`; the sign-ins through the installed backend (runbook) |
+| Quitting the app faster | At least 2.5 s: the app saves a closed thread's messages in that time. At most 18 s, so pi can save a login it is renewing; `lib.rs` waits 20 s | `navigation.spec.ts`, `sidebar-ordering.spec.ts`, `login-change.test.mjs` |
+| Reinstall of `pi-cursor-sdk` (both run stock 0.5.3: Mac since 2026-11-07, WSL since 2026-12-27) | No Pi tool bridge or escaped tool call during summaries (0.5.x: upstream runs compaction/tree summaries in a tool-less summary agent; earlier: omitted/empty tools mean no bridge) | Stock hash check (`--baseline`), then the runtime gates below. No patch: Sudhir keeps the stock adapter |
+| Windows source-only adapter patch (0.3.6 only, until 2026-12-27) | 0.3.6 loads `dist/index.js`; patch all three source AND three compiled files | Manifest loader and all six hashes checked |
 | Installer replacement | Build these fixes from tracked source; preserve external Pi config and platform dependencies | Both-platform release record, installed checks |
 
 The two September failures were real release failures: checking only `pi --version`
@@ -49,7 +50,28 @@ This gate verifies app behavior and recovery assets. It does **not** claim to ru
 Cursor's SDK, installed Pi, real compaction, or the native app in CI. Those are
 machine release gates below. Do not replace them with an asset checksum result.
 
-## Adapter recovery after reinstall
+## Adapter after a reinstall: stock, no patch
+
+Both machines run the stock adapter 0.5.3 (Mac since 2026-11-07, WSL since 2026-12-27; Sudhir: "keep the stock Cursor adapter").
+After a reinstall of 0.5.3, run the check below and go on with the runtime release gates. **Do not patch it.** Look in
+`settings.json` → `packages` for the package pi really loads; an editable checkout alone is not the runtime.
+
+Read-only installed checks, from this repository or the copied maintenance kit:
+
+```bash
+# Mac
+python3 scripts/check-cursor-compaction.py --package "$HOME/.pi/agent/npm/node_modules/pi-cursor-sdk" --baseline
+# WSL (run inside WSL, not native PowerShell)
+python3 scripts/check-cursor-compaction.py --package /home/ubuntu/.pi/agent/npm/node_modules/pi-cursor-sdk --baseline
+```
+
+A different version, different loader entry, missing file, or hash mismatch fails. For a new adapter version, review whether
+upstream still keeps summaries free of tools, test its real manifest-loaded runtime, and add its stock hashes to `manifest.json`.
+Historical hashes are not a permanent requirement on legitimate new releases.
+
+## Recovery only: going back to a patched adapter
+
+Everything in this section is for bringing back an earlier patched setup, on Sudhir's word. It is not part of a reinstall or an upgrade.
 
 Durable files are in `maintenance/pi-cursor-sdk/` (not the ignored
 `documents/release-evidence/` directory):
@@ -66,27 +88,14 @@ Durable files are in `maintenance/pi-cursor-sdk/` (not the ignored
 - Each version's `test/`: two compaction test files and their fixture helper; 0.3.10 and 0.5.3 also keep
   four stale-auth test files and a model-variant test.
 
-Mac runs stock 0.5.3 since 2026-11-07 (Sudhir dropped the local patches: "not needed; we will remove and test");
-`0.5.3/mac-local-fixes.patch` stays as the recovery source. With stock 0.5.3, Cursor's models appear only with their
-context size (for example `claude-opus-5-5@1m`; 47 unqualified ids such as `claude-opus-5-5` came from the patch), and
-Sudhir keeps stock (7 Nov 2026: "keep the stock Cursor adapter"); stale-auth recovery is untested on stock. From 2026-10-11 to 2026-11-07 the Mac ran 0.5.3 with that patch; it loads `dist/index.js`; before
+Sudhir dropped the Mac's local patches on 2026-11-07 ("not needed; we will remove and test"). With stock 0.5.3, Cursor's models appear only with their
+context size (for example `claude-opus-5-5@1m`; 47 unqualified ids such as `claude-opus-5-5` came from the patch);
+stale-auth recovery is untested on stock. From 2026-10-11 to 2026-11-07 the Mac ran 0.5.3 with that patch; it loads `dist/index.js`; before
 that 0.3.10 (also `dist/index.js`, 2026-09-23 to 2026-10-11) and 0.1.60 (`src/index.ts`). pi-cursor-sdk 0.4.0+ requires Node 24.
-WSL 0.3.6 loads `dist/index.js`. Preserve these
-separate versions and their other customizations. Do not copy the whole Mac
-package onto WSL. First inspect `settings.json` → `packages` to identify the
-package Pi actually loads; an editable checkout alone is not the runtime.
+WSL ran 0.3.6 with its patch until 2026-12-27 (`dist/index.js`); that
+folder is kept as `~/.pi/agent/npm.before-pi-1.9.0`. Do not copy the whole Mac package onto WSL.
 
-Read-only installed checks, from this repository or the copied maintenance kit:
-
-```bash
-# Mac (stock 0.5.3 since 2026-11-07, so check against the stock hashes)
-python3 scripts/check-cursor-compaction.py --package "$HOME/.pi/agent/npm/node_modules/pi-cursor-sdk" --baseline
-# WSL (run inside WSL, not native PowerShell)
-python3 scripts/check-cursor-compaction.py --package /home/ubuntu/.pi/agent/npm/node_modules/pi-cursor-sdk
-```
-
-A different version, different loader entry, missing file, or hash mismatch fails.
-This deliberately does not auto-patch unknown versions or locally modified files.
+The checker deliberately does not auto-patch unknown versions or locally modified files.
 For a known unpatched baseline, make a candidate copy and keep the working
 runtime/one rollback. Set `candidate` to that copy and `kit` to this repository
 or maintenance-kit root. Choose **the candidate's** version, then:
@@ -101,10 +110,6 @@ python3 "$kit/scripts/check-cursor-compaction.py" --package "$candidate"
 Use `0.1.60` instead on that version; on 0.3.10 use `0.3.10/mac-local-fixes.patch`; on 0.5.3 use
 `0.5.3/mac-local-fixes.patch`. Execute each step only after the previous
 one succeeds. Never use patch fuzz/force to work around a failed baseline check.
-For a new version, review whether upstream fixed the behavior; port only missing
-changes, test its real manifest-loaded runtime, and deliberately update the
-version entry, patches, tests and evidence. Historical hashes are not a permanent
-requirement on legitimate new releases.
 
 Copy the matching `test/` files into the candidate's `test/` directory and run its
 existing Vitest runner:
@@ -135,10 +140,9 @@ actual package manifest, never `--extension src/index.ts` as a substitute.
 
 ## Installed runtime release gates — both machines
 
-1. WSL only (the Mac app no longer ships the Luna extension, since 2026-11-07): run the actual Pi launcher with the
-   installed app's Luna extension using `scripts/check-pi-app-extension.py`. See [Pi upgrade runbook](PI-UPGRADE-WINDOWS.md)
-   for exact Mac/WSL paths and the 0.85.1 symlink fix. This uses two RPC requests,
-   no model and no saved session. An npm reinstall can reset the launcher.
+1. The Luna extension check is history: no app ships that extension any more (Mac since 2026-11-07, Windows since
+   2026-12-27). In its place, list the sign-ins through the installed backend: `xai2`, `xai-i2o` and `cursor` must each
+   offer one. See [the runbook](PI-UPGRADE-WINDOWS.md).
 2. Verify the adapter through the checker above. Preserve auth/settings/models,
    visibility files, xAI extensions and each platform's npm paths. Do not sync
    credentials or all settings merely to deploy this fix.
@@ -223,6 +227,23 @@ says a new version exists; `brew outdated` does.
 The app looks for pi in this order (`lib.rs`): `PI_GUI_PI_BIN`, PATH, `~/.nvm/versions/node/*/bin/pi`, `~/.local/bin/pi`,
 `/opt/homebrew/bin/pi`, ... So a new nvm or `~/.local/bin` pi would win over Homebrew's again; do not install one.
 Plan, audit and evidence: `documents/plan-audit-implementation/pi_homebrew_migration_{criteria,plan,audit,implementation}.md`.
+
+## Release 2026-12-27 — provider logins, both machines on pi 1.9.0 + stock adapter 0.5.3
+
+Commit `1061091`. Settings > Providers has one Connect / Change Auth button per provider, an honest status and a Test button; open
+threads follow a login change. One helper (`apps/desktop/electron/pi-auth-helper.ts`) does every login job in pi's own process, on the
+Mac under pi's own Node and in WSL through `wsl.exe`. What to keep in mind when changing or upgrading:
+
+- **Never use pi's `set_auto_retry` over RPC:** it writes to pi's global `settings.json`. Test switches retries off in memory only.
+- **Never kill a closing pi early:** a subscription renewal has already used up the old login while it waits. Close its input and wait.
+- **pi opens a thread on another model without saying so** when the thread's own provider is gone. The driver compares pi's answer
+  with the thread's file and asks for a choice.
+- **pi 1.9.0 creates its `sessions` folder only with the first saved thread,** and its catalogue has no `gpt-4-turbo`.
+- **What a provider says about a refused login is never shown:** it can repeat the key (`user-facing-errors.ts`).
+
+Windows moved from pi 0.85.1 + adapter 0.3.6 straight to this set. Criteria, plan, audit and results:
+`documents/plan-audit-implementation/provider_auth_change_{criteria,plan,audit,implementation}.md`. For Sudhir:
+`documents/provider_login_guide.html`.
 
 ## Connection, copies and cleanup
 

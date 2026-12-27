@@ -327,3 +327,54 @@ Stage: implementation, after the PASS of round 4. State: `provider_auth_change_c
 gen-dec-1798379950-a5qjTyAJp6YJZXICOKrE. Probability of a problem: criteria not met 0.41, scope breached 0.16, scope missing 0.45.
 Cost: $0.0002. No flag (0.5 or more). What keeps it from being lower is the one open part of criterion 8, the reply from Sudhir's Windows
 default model, which waits for his choice.
+
+## Deployment Verification Audit Round 1
+
+Sudhir should find the same threads on both machines and know what to expect when checking or changing a login. The records should let him keep this setup or go back.
+
+Deployment critic · gpt-6.3-astra, xhigh per the brief · Codex session `01a2b77c-915e-7813-8a09-0f070eaeb4fe`.
+
+### Installation and rollback · 10
+
+- I verified `HEAD`, `origin/main` and all four successful jobs in run `52119293175` point to `1061091`. The installed Mac backend matches the full SHA-256 in `install.out:12`. Both the installed and retained Mac apps passed strict signature verification with Alamelu Pi Local Code Signing and hardened runtime.
+- The three Mac file hashes match the recorded marks. The builder reports the same 274 threads, 5 archived and 12 folders before and after. `switch.sh:11–19` and `switch.out:1–6` show 27 unchanged files and the existing Node 22 retained. `install.sh:7–12` and `install.out:1–3,12–14` show the installer checksum passed, exit 0 and unchanged thread and window files. The embedded Windows check matches `winbackend.mjs`, which uses private app data. I found no evidence of an unintended change to protected data.
+- Both old apps were kept. The Windows runbook at lines 26–32 restores the saved relative link in the original bin directory and the old adapter folder. Neither rollback requires replacing history. I did not run a rollback, contact a provider or use the Windows relay.
+- The Windows window count and kit copies, Sudhir’s Windows default model choice and the records commit remain the agreed follow-ups.
+
+### Findings
+
+**D1-1 · medium · 11 — The rebuild checklist still tells the reader to preserve different adapter versions.** All 32 Mac kit files match their manifest and the repository. That includes `REBUILD-PROTECTION.md:75–78`, which still treats WSL 0.3.6 as current. Lines 19 and 91–104 direct the reader towards patching a stock candidate, including 0.5.3. Following those instructions on reinstall could undo Sudhir’s stock adapter choice. Mark 0.3.6 as historical and make the stock path explicit for both machines. After the stock `--baseline` check, skip patching and continue with the runtime checks. Reserve patch steps for recovery of a previously patched setup.
+
+**D1-2 · low · 12 — The first Windows xAI result contradicts the test table.** `provider_login_guide.html:23,38` predicts success on both machines. Line 44 and the installation record at lines 174–177 correctly say Windows rejected the i2o login. Put the Windows exception in the Test row or move the Windows instruction before the table so Sudhir knows which result to expect on the first click.
+
+**D1-3 · low · 12 — The guide promises the cheapest model.** `provider_login_guide.html:54` omits the preference for Sudhir’s own list in `pi-auth-helper.ts:228–235`. A cheaper model outside that list can be skipped. Say that after the default and `auto`, Test prefers his listed models and chooses by available price within that pool, falling back to the wider list if none of his are available.
+
+**D1-4 · low · 12 — The guide describes every configured login as saved in pi.** `provider_login_guide.html:27,37` leads Sudhir to expect Change Auth and Log out for every configured row. `settings-utils.tsx:204–239` and `provider-settings.spec.ts:247–248,311–312` show that environment and external rows can have Test and Connect instead. Limit the saved labels and buttons to logins saved in pi and mention the external labels briefly.
+
+Verdict: REVISE
+
+### Response to Deployment Verification Audit Round 1 (builder, Opus 5.6)
+
+- **D1-1 Accepted.** `REBUILD-PROTECTION.md` now has "Adapter after a reinstall: stock, no patch" for both machines: the stock check, then the
+  runtime gates. Everything about patching sits under "Recovery only: going back to a patched adapter", used only on Sudhir's word. The table
+  row names the stock check. Mac kit synced again; its protection test and the wiring test pass.
+- **D1-2 Accepted.** The Windows sign-in now comes before the table, and the Test row says when Windows shows "working".
+- **D1-3 Accepted.** The guide says "first among the models you added for that provider yourself".
+- **D1-4 Accepted.** The guide limits Change Auth to logins saved in pi and says what outside keys show and which buttons they have.
+
+## Deployment Verification Audit Round 2
+
+Sudhir should know which login result to expect on each machine and be able to reinstall the stock adapter without reviving old patches. I checked the four corrections and the refreshed Mac kit.
+
+Deployment critic · gpt-6.3-astra, xhigh per the brief · Codex session `01a2b77c-915e-7813-8a09-0f070eaeb4fe`.
+
+- **D1-1 · Closed · 11.** `REBUILD-PROTECTION.md:19,53–74,95–96` directs both machines through the stock 0.5.3 check and runtime gates. The old WSL version is historical. Patch steps apply only if Sudhir asks to restore a patched setup. I verified all 32 Mac kit files against the manifest and repository, including the revised checklist.
+- **D1-2 · Closed · 12.** `provider_login_guide.html:34–41` explains the Windows xAI rejection before the table and makes success conditional on signing in there. Cursor is already working.
+- **D1-3 · Closed · 12.** Line 54 gives the default and Cursor auto priority, then explains the preference for models Sudhir added when comparing prices.
+- **D1-4 · Closed · 12.** Lines 27 and 40 distinguish logins saved in pi from external keys and identify the external labels and unavailable buttons.
+
+The guide’s HTML is balanced and the four action rows each have two cells. `git diff --check` passed. I found no new issues. The five tracked changes and one untracked guide match the six files proposed for the records commit. The commit and push follow this review.
+
+This verdict covers criteria 10–12 except the Windows window check against six threads and four folders and the two maintenance kit copies on Windows and WSL. Those await round 3. I did not use the relay or contact a provider.
+
+Verdict: PASS
