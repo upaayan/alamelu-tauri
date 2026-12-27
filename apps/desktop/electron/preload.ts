@@ -1,3 +1,4 @@
+import type { ModelPreset } from "../src/model-presets";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { PRELOAD_DEV_RELOAD_MARKER } from "./dev-reload-preload-probe";
 import {
@@ -162,8 +163,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.setDefaultModel, workspaceId, provider, modelId) as Promise<DesktopAppState>,
   setDefaultThinkingLevel: (workspaceId: string, thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) =>
     ipcRenderer.invoke(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel) as Promise<DesktopAppState>,
-  setSessionModel: (workspaceId: string, sessionId: string, provider: string, modelId: string) =>
-    ipcRenderer.invoke(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId) as Promise<DesktopAppState>,
+  setSessionModel: (workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
+    ipcRenderer.invoke(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId, thinkingLevel) as Promise<DesktopAppState>,
+  setModelPresets: (presets: readonly ModelPreset[]) =>
+    ipcRenderer.invoke(desktopIpc.setModelPresets, presets) as Promise<DesktopAppState>,
   setSessionThinkingLevel: (workspaceId: string, sessionId: string, thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) =>
     ipcRenderer.invoke(desktopIpc.setSessionThinkingLevel, workspaceId, sessionId, thinkingLevel) as Promise<DesktopAppState>,
   loginProvider: (workspaceId: string, providerId: string) =>

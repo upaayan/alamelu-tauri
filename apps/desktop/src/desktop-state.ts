@@ -1,3 +1,4 @@
+import type { ModelPreset } from "./model-presets";
 import type { HostUiRequest, SessionConfig, SessionUsage } from "@alamelu-pi/session-driver";
 import type { ModelSettingsSnapshot, RuntimeCommandRecord, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 export type SessionStatus = "idle" | "running" | "failed";
@@ -180,6 +181,8 @@ export interface DesktopAppState {
   readonly workspaceOrder: readonly string[];
   readonly modelSettingsScopeMode: ModelSettingsScopeMode;
   readonly globalModelSettings: ModelSettingsSnapshot;
+  /** Favourites kept by the app on this machine, in his order. */
+  readonly modelPresets: readonly ModelPreset[];
   readonly sidebarCollapsed: boolean;
   readonly enableTransparency: boolean;
   readonly revision: number;
@@ -237,6 +240,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     globalModelSettings: {
       enabledModelPatterns: [],
     },
+    modelPresets: [],
     sidebarCollapsed: false,
     enableTransparency: false,
     driverCapabilities: {},

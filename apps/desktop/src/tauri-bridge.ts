@@ -122,8 +122,9 @@ export async function installTauriBridge(): Promise<void> {
       workspaceId,
       thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
     ) => backend(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel),
-    setSessionModel: (workspaceId, sessionId, provider, modelId) =>
-      backend(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId),
+    setSessionModel: (workspaceId, sessionId, provider, modelId, thinkingLevel) =>
+      backend(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId, thinkingLevel),
+    setModelPresets: (presets) => backend(desktopIpc.setModelPresets, presets),
     setSessionThinkingLevel: (
       workspaceId,
       sessionId,

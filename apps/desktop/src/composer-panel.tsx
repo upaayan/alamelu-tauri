@@ -12,6 +12,8 @@ import type {
 import { ComposerSurface } from "./composer-surface";
 import { ModelOnboardingNoticeBanner } from "./model-onboarding-notice";
 import type { ModelOnboardingState, ModelOnboardingSettingsSection } from "./model-onboarding";
+import type { ModelPreset } from "./model-presets";
+import { ModelPresetsBar } from "./model-presets-bar";
 import { ModelSelector } from "./model-selector";
 import { ThreadUsageLine } from "./thread-usage-line";
 import type { ExtensionDockModel } from "./extension-session-ui";
@@ -56,6 +58,11 @@ interface ComposerPanelProps {
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
   readonly lastErrorDetail?: string;
   readonly busy?: boolean;
+  readonly presets: readonly ModelPreset[];
+  /** A preset is being set in this thread; nothing is sent until model and level are both there. */
+  readonly applyingPreset: boolean;
+  readonly onApplyPreset: (preset: ModelPreset) => void;
+  readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
@@ -110,6 +117,10 @@ export function ComposerPanel({
   onSelectSlashOption,
   lastErrorDetail,
   busy,
+  presets,
+  applyingPreset,
+  onApplyPreset,
+  onSetPresets,
   onSetModel,
   onSetThinking,
   modelOnboarding,
@@ -194,6 +205,18 @@ export function ComposerPanel({
                       onSetModel={onSetModel}
                       onSetThinking={onSetThinking}
                     />
+                    <ModelPresetsBar
+                      key={selectedSession.id}
+                      presets={presets}
+                      runtime={runtime}
+                      provider={provider}
+                      modelId={modelId}
+                      thinkingLevel={thinkingLevel}
+                      contextTokens={usage?.context?.tokens}
+                      disabled={isRunning || busy}
+                      onApply={onApplyPreset}
+                      onChange={onSetPresets}
+                    />
                   </span>
                   <span className="composer__elapsed" aria-live="off">{elapsedLabel}</span>
                 </div>
@@ -223,7 +246,7 @@ export function ComposerPanel({
                     type="button"
                     disabled={
                       !primaryActionIsStop &&
-                      ((!composerDraft.trim() && attachments.length === 0) || modelOnboarding.requiresModelSelection)
+                      ((!composerDraft.trim() && attachments.length === 0) || modelOnboarding.requiresModelSelection || applyingPreset)
                     }
                     onClick={onSubmit}
                   >

@@ -87,6 +87,7 @@ import {
   toSessionRef,
 } from "./app-store-utils";
 import { mergeReconstructedTranscript } from "./transcript-merge";
+import { toModelPresets, type ModelPreset } from "../src/model-presets";
 import { isSystemWorkspacePathOrName, resolveRepoWorkspaceId } from "../src/workspace-roots";
 import { SessionStateMap, type QueuedComposerEditState } from "./session-state-map";
 import { createEmptyExtensionUiState, serializeExtensionUiState } from "./session-state-map";
@@ -577,8 +578,25 @@ export class DesktopAppStore implements AppStoreInternals {
     });
   }
 
-  async setSessionModel(target: WorkspaceSessionTarget, provider: string, modelId: string): Promise<DesktopAppState> {
-    return composer.setSessionModel(this, target, provider, modelId);
+  async setSessionModel(
+    target: WorkspaceSessionTarget,
+    provider: string,
+    modelId: string,
+    thinkingLevel?: string,
+  ): Promise<DesktopAppState> {
+    return composer.setSessionModel(this, target, provider, modelId, thinkingLevel);
+  }
+
+  async setModelPresets(presets: readonly ModelPreset[]): Promise<DesktopAppState> {
+    await this.initialize();
+    this.state = {
+      ...this.state,
+      modelPresets: toModelPresets(presets),
+      lastError: undefined,
+      revision: this.state.revision + 1,
+    };
+    await this.persistUiState();
+    return this.emit();
   }
 
   async setDefaultModel(workspaceId: string, provider: string, modelId: string): Promise<DesktopAppState> {
@@ -879,6 +897,7 @@ export class DesktopAppStore implements AppStoreInternals {
         activeView: persisted.activeView ?? this.state.activeView,
         modelSettingsScopeMode: persisted.modelSettingsScopeMode ?? this.state.modelSettingsScopeMode,
         globalModelSettings: persisted.appGlobalModelSettings ?? this.state.globalModelSettings,
+        modelPresets: persisted.modelPresets ?? this.state.modelPresets,
         notificationPreferences: {
           ...this.state.notificationPreferences,
           ...persisted.notificationPreferences,
@@ -947,6 +966,7 @@ export class DesktopAppStore implements AppStoreInternals {
       this.state = {
         ...createEmptyDesktopAppState(),
         enableTransparency: persisted.enableTransparency ?? false,
+        modelPresets: persisted.modelPresets ?? [],
         lastError: error instanceof Error ? error.message : String(error),
         revision: 1,
       };
@@ -1946,6 +1966,7 @@ export class DesktopAppStore implements AppStoreInternals {
       workspaceOrder: this.state.workspaceOrder.length > 0 ? this.state.workspaceOrder : undefined,
       modelSettingsScopeMode: this.state.modelSettingsScopeMode,
       appGlobalModelSettings: hasStoredModelSettings(this.state.globalModelSettings) ? this.state.globalModelSettings : undefined,
+      modelPresets: this.state.modelPresets.length > 0 ? this.state.modelPresets : undefined,
       sidebarCollapsed: this.state.sidebarCollapsed || undefined,
       enableTransparency: this.state.enableTransparency,
     };

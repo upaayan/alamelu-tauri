@@ -165,7 +165,11 @@ function fingerprint(providerId, salt) {
   return entry && createHash("sha256").update(salt).update(JSON.stringify(entry)).digest("hex");
 }
 
-async function snapshot(runtime, salt) {
+async function snapshot(pi, runtime, salt) {
+  // pi's own rule; it reads nothing but the model. Left out when a later pi has it no more.
+  const levels = (model) => {
+    try { return pi.AgentSession.prototype.getAvailableThinkingLevels.call({ model }); } catch { return undefined; }
+  };
   const credentials = (await runtime.listCredentials()).map(({ providerId, type }) => ({ providerId, type }));
   const providers = runtime.getProviders().map((provider) => {
     const { oauth, apiKey } = provider.auth ?? {};
@@ -179,7 +183,7 @@ async function snapshot(runtime, salt) {
     };
   });
   const models = runtime.getModels().map((model) => ({
-    providerId: model.provider, modelId: model.id, api: model.api, contextWindow: model.contextWindow,
+    providerId: model.provider, modelId: model.id, api: model.api, contextWindow: model.contextWindow, thinkingLevels: levels(model),
   }));
   const fingerprints = Object.fromEntries(providers.map(({ id }) => [id, fingerprint(id, salt)]));
   return { type: "result", outcome: "snapshot", snapshot: { providers, credentials, models, fingerprints } };
@@ -296,7 +300,7 @@ async function run(job) {
     cwd, agentDir, modelRuntime,
     resourceLoaderOptions: { noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true },
   });
-  if (job.job === "snapshot") return snapshot(modelRuntime, job.salt);
+  if (job.job === "snapshot") return snapshot(pi, modelRuntime, job.salt);
   if (job.job === "test") return test(pi, services, job.providerId, job.salt);
   if (job.job === "logout") return change(pi, () => modelRuntime.logout(job.providerId));
   return change(pi, () => modelRuntime.login(job.providerId, job.method, interaction));

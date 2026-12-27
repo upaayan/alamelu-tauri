@@ -39,6 +39,7 @@ export interface ExternalPiModelMetadata {
   readonly modelId: string;
   readonly api?: string;
   readonly contextWindow?: number;
+  readonly thinkingLevels?: readonly string[];
 }
 
 /** What pi, with the user's extensions loaded, knows about providers and logins. Holds no key or token. */

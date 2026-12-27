@@ -47,6 +47,7 @@ import { useWorkspaceMenu } from "./hooks/use-workspace-menu";
 import { buildExtensionDockModel, ExtensionDialog, hasExtensionDockContent } from "./extension-session-ui";
 import { TreeModal } from "./tree-modal";
 import { isProviderLoginDialogVisible, isProviderLoginPending, ProviderLoginDialog } from "./provider-login-dialog";
+import type { ModelPreset } from "./model-presets";
 import { getEffectiveModelRuntime } from "./model-settings";
 import { isNoRepositoryWorkspace, isSystemWorkspace, resolveRepoWorkspaceId, workspaceDisplayName } from "./workspace-roots";
 import {
@@ -218,6 +219,8 @@ export default function App() {
   const [newThreadComposerErrorDetail, setNewThreadComposerErrorDetail] = useState<string | undefined>();
   const [startingThread, setStartingThread] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
+  /** The thread a preset is being set in, or "". */
+  const [applyingPresetTo, setApplyingPresetTo] = useState("");
   const [providerLoginState, setProviderLoginState] = useState<ProviderLoginState>({ status: "idle" });
   const [testingProviderIds, setTestingProviderIds] = useState<ReadonlySet<string>>(new Set());
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
@@ -1622,7 +1625,8 @@ export default function App() {
     if (!hasComposerInput) {
       return;
     }
-    if (selectedSessionModelOnboarding.requiresModelSelection) {
+    // Half a preset would send this message with the wrong model or level.
+    if (selectedSessionModelOnboarding.requiresModelSelection || applyingPresetTo === selectedSessionKey) {
       return;
     }
 
@@ -1832,14 +1836,25 @@ export default function App() {
     }
   }
 
-  const handleSetSessionModel = (provider: string, modelId: string) => {
+  /** With a level it is a preset: the thread sends nothing until both are set. */
+  const handleSetSessionModel = (provider: string, modelId: string, presetLevel?: string) => {
     if (!selectedWorkspace || !selectedSession) {
       return;
     }
     setSwitchingModel(true);
+    setApplyingPresetTo(presetLevel ? selectedSessionKey : "");
     void updateSnapshot(api, setSnapshot, () =>
-      api.setSessionModel(selectedWorkspace.id, selectedSession.id, provider, modelId),
-    ).finally(() => setSwitchingModel(false));
+      api.setSessionModel(selectedWorkspace.id, selectedSession.id, provider, modelId, presetLevel),
+    ).finally(() => {
+      setSwitchingModel(false);
+      setApplyingPresetTo("");
+    });
+  };
+
+  const handleSetModelPresets = (presets: readonly ModelPreset[]) => {
+    // Shown at once, so that a second change right after it starts from this list.
+    setSnapshot((current) => (current ? { ...current, modelPresets: presets } : current));
+    void updateSnapshot(api, setSnapshot, () => api.setModelPresets(presets));
   };
 
   const handleSetSessionThinking = (level: string) => {
@@ -2301,6 +2316,8 @@ export default function App() {
             testingProviderIds={testingProviderIds}
             providerActions={{ onLogin: handleLoginProvider, onLogout: handleLogoutProvider, onTest: handleTestProvider }}
             onSetModelSettingsScopeMode={handleSetModelSettingsScopeMode}
+            modelPresets={snapshot.modelPresets}
+            onSetModelPresets={handleSetModelPresets}
             onSetDefaultModel={handleSetDefaultModel}
             onSetNotificationPreferences={handleSetNotificationPreferences}
             onSetIntegratedTerminalShell={handleSetIntegratedTerminalShell}
@@ -2513,6 +2530,13 @@ export default function App() {
               onSelectEnvironment={setNewThreadEnvironment}
               onSelectWorkspace={handleSelectNewThreadWorkspace}
               onPickWorkspace={handlePickNewThreadWorkspace}
+              presets={snapshot.modelPresets}
+              onApplyPreset={(preset) => {
+                setNewThreadProvider(preset.provider);
+                setNewThreadModelId(preset.modelId);
+                setNewThreadThinkingLevel(preset.thinkingLevel);
+              }}
+              onSetPresets={handleSetModelPresets}
               onSetModel={(provider, modelId) => { setNewThreadProvider(provider); setNewThreadModelId(modelId); }}
               onSetThinking={setNewThreadThinkingLevel}
               onOpenModelSettings={(section) => openSettings(newThreadWorkspace?.id, section)}
@@ -2607,6 +2631,10 @@ export default function App() {
                 slashMenu.applySlashOptionSelection(option);
               }}
               busy={switchingModel}
+              presets={snapshot.modelPresets}
+              applyingPreset={applyingPresetTo === selectedSessionKey}
+              onApplyPreset={(preset) => handleSetSessionModel(preset.provider, preset.modelId, preset.thinkingLevel)}
+              onSetPresets={handleSetModelPresets}
               onSetModel={handleSetSessionModel}
               onSetThinking={handleSetSessionThinking}
               modelOnboarding={selectedSessionModelOnboarding}

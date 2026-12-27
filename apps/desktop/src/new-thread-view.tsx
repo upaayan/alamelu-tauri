@@ -14,6 +14,8 @@ import {
 import { ComposerSurface } from "./composer-surface";
 import { ModelOnboardingNoticeBanner } from "./model-onboarding-notice";
 import type { ModelOnboardingState, ModelOnboardingSettingsSection } from "./model-onboarding";
+import type { ModelPreset } from "./model-presets";
+import { ModelPresetsBar } from "./model-presets-bar";
 import { ModelSelector } from "./model-selector";
 import { isNoRepositoryWorkspace } from "./workspace-roots";
 
@@ -49,6 +51,9 @@ interface NewThreadViewProps {
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
   readonly onSelectWorkspace: (workspaceId: string) => void;
   readonly onPickWorkspace: () => void;
+  readonly presets: readonly ModelPreset[];
+  readonly onApplyPreset: (preset: ModelPreset) => void;
+  readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
@@ -98,6 +103,9 @@ export function NewThreadView({
   onSelectEnvironment,
   onSelectWorkspace,
   onPickWorkspace,
+  presets,
+  onApplyPreset,
+  onSetPresets,
   onSetModel,
   onSetThinking,
   onOpenModelSettings,
@@ -226,6 +234,9 @@ export function NewThreadView({
                   hasContent={Boolean(prompt.trim() || attachments.length > 0)}
                   fileInputRef={fileInputRef}
                   onSelectEnvironment={onSelectEnvironment}
+                  presets={presets}
+                  onApplyPreset={onApplyPreset}
+                  onSetPresets={onSetPresets}
                   onSetModel={onSetModel}
                   onSetThinking={onSetThinking}
                   onAddAttachments={onAddAttachments}
@@ -253,6 +264,9 @@ interface NewThreadComposerFooterProps {
   readonly hasContent: boolean;
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly onSelectEnvironment: (environment: NewThreadEnvironment) => void;
+  readonly presets: readonly ModelPreset[];
+  readonly onApplyPreset: (preset: ModelPreset) => void;
+  readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly onAddAttachments: (files: File[]) => void;
@@ -272,6 +286,9 @@ function NewThreadComposerFooter({
   hasContent,
   fileInputRef,
   onSelectEnvironment,
+  presets,
+  onApplyPreset,
+  onSetPresets,
   onSetModel,
   onSetThinking,
   onAddAttachments,
@@ -312,6 +329,16 @@ function NewThreadComposerFooter({
               emptyModelTitle={modelOnboarding.emptyModelTitle}
               onSetModel={onSetModel}
               onSetThinking={onSetThinking}
+            />
+            <ModelPresetsBar
+              presets={presets}
+              runtime={runtime}
+              provider={provider}
+              modelId={modelId}
+              thinkingLevel={thinkingLevel}
+              disabled={starting}
+              onApply={onApplyPreset}
+              onChange={onSetPresets}
             />
           </div>
 

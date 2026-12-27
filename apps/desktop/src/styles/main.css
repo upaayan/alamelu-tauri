@@ -1449,6 +1449,60 @@
   transition: background 0.15s;
 }
 
+.model-presets__item,
+.model-presets__add {
+  cursor: pointer;
+  margin: 2px 0 2px 6px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted-soft);
+  font-size: inherit;
+}
+
+.model-presets__item {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.model-presets__item--active {
+  background: var(--surface-muted);
+  color: var(--muted-strong);
+}
+
+.model-presets__item:hover:not(:disabled, [aria-disabled="true"]),
+.model-presets__add:hover:not(:disabled) {
+  background: var(--surface-muted);
+  color: var(--muted-strong);
+}
+
+.model-presets__item:disabled,
+.model-presets__item[aria-disabled="true"],
+.model-presets__add:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.model-presets__save {
+  display: inline;
+}
+
+.model-presets__name {
+  width: 22ch;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-strong);
+  font-size: inherit;
+}
+
+.model-presets__problem {
+  margin-left: 6px;
+  color: var(--muted-strong);
+}
+
 .model-selector__badge:hover:not(:disabled) {
   background: var(--surface-muted);
   color: var(--muted-strong);

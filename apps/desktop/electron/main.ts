@@ -930,9 +930,12 @@ app.whenReady().then(async () => {
   );
   ipcMain.handle(desktopIpc.refreshRuntime, (_event, workspaceId?: string) => store.refreshRuntime(workspaceId));
   ipcMain.handle(desktopIpc.setModelSettingsScopeMode, (_event, mode) => store.setModelSettingsScopeMode(mode));
-  ipcMain.handle(desktopIpc.setSessionModel, (_event, workspaceId: string, sessionId: string, provider: string, modelId: string) =>
-    store.setSessionModel({ workspaceId, sessionId }, provider, modelId),
+  ipcMain.handle(
+    desktopIpc.setSessionModel,
+    (_event, workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
+      store.setSessionModel({ workspaceId, sessionId }, provider, modelId, thinkingLevel),
   );
+  ipcMain.handle(desktopIpc.setModelPresets, (_event, presets) => store.setModelPresets(presets));
   ipcMain.handle(desktopIpc.setDefaultModel, (_event, workspaceId: string, provider: string, modelId: string) =>
     store.setDefaultModel(workspaceId, provider, modelId),
   );

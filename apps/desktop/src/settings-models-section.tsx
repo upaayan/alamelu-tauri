@@ -8,9 +8,13 @@ import {
   SettingsRow,
   THINKING_LEVELS,
 } from "./settings-utils";
+import type { ModelPreset } from "./model-presets";
+import { SettingsPresetsGroup } from "./settings-presets-group";
 
 interface SettingsModelsSectionProps {
   readonly runtime?: RuntimeSnapshot;
+  readonly presets: readonly ModelPreset[];
+  readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetDefaultModel: (provider: string, modelId: string) => void;
   readonly onSetThinkingLevel: (thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) => void;
   readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
@@ -18,6 +22,8 @@ interface SettingsModelsSectionProps {
 
 export function SettingsModelsSection({
   runtime,
+  presets,
+  onSetPresets,
   onSetDefaultModel,
   onSetThinkingLevel,
   onSetScopedModelPatterns,
@@ -102,6 +108,8 @@ export function SettingsModelsSection({
           </div>
         </SettingsRow>
       </SettingsGroup>
+
+      <SettingsPresetsGroup presets={presets} runtime={runtime} onChange={onSetPresets} />
 
       <SettingsGroup title="Enabled models" description="Choose which models appear in pickers throughout the app.">
         <div className="settings-row">

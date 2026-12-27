@@ -48,6 +48,8 @@ export interface RuntimeModelRecord {
   /** From pi's own model registry; undefined when the installed pi cannot supply it. */
   readonly contextWindow?: number;
   readonly api?: string;
+  /** The thinking levels pi accepts for this model as they are. Unknown when absent. */
+  readonly thinkingLevels?: readonly string[];
 }
 
 export interface RuntimeSkillRecord {

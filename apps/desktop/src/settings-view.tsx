@@ -1,6 +1,7 @@
 import type { RuntimeSettingsSnapshot, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import type { ModelSettingsScopeMode, NotificationPreferences, WorkspaceRecord } from "./desktop-state";
 import type { DesktopNotificationPermissionStatus } from "./ipc";
+import type { ModelPreset } from "./model-presets";
 import { SettingsAppearanceSection } from "./settings-appearance-section";
 import { SettingsGeneralSection } from "./settings-general-section";
 import { SettingsModelsSection } from "./settings-models-section";
@@ -18,6 +19,8 @@ interface SettingsViewProps {
   readonly notificationPermissionStatus: DesktopNotificationPermissionStatus;
   readonly notificationPermissionPending: boolean;
   readonly modelSettingsScopeMode: ModelSettingsScopeMode;
+  readonly modelPresets: readonly ModelPreset[];
+  readonly onSetModelPresets: (presets: readonly ModelPreset[]) => void;
   readonly integratedTerminalShell: string;
   readonly themeMode: "system" | "light" | "dark";
   readonly enableTransparency: boolean;
@@ -46,6 +49,8 @@ export function SettingsView({
   notificationPermissionStatus,
   notificationPermissionPending,
   modelSettingsScopeMode,
+  modelPresets,
+  onSetModelPresets,
   integratedTerminalShell,
   themeMode,
   enableTransparency,
@@ -124,6 +129,8 @@ export function SettingsView({
           {section === "models" ? (
             <SettingsModelsSection
               runtime={runtime}
+              presets={modelPresets}
+              onSetPresets={onSetModelPresets}
               onSetDefaultModel={onSetDefaultModel}
               onSetScopedModelPatterns={onSetScopedModelPatterns}
               onSetThinkingLevel={onSetThinkingLevel}

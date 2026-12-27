@@ -73,7 +73,7 @@ async function setUp(t, { status = 200, auth = {}, modelIds = ["dear", "cheap"] 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const models = modelIds.map((id) => ({
-    id, name: id, reasoning: false, input: ["text"], contextWindow: 8000, maxTokens: 100,
+    id, name: id, reasoning: id === "thinker", input: ["text"], contextWindow: 8000, maxTokens: 100,
     cost: { input: id === "dear" ? 9 : 1, output: 1, cacheRead: 0, cacheWrite: 0 },
   }));
   fs.writeFileSync(path.join(agentDir, "extensions", "pretend.ts"), `
@@ -124,6 +124,12 @@ describe("pi's logins through the helper", { concurrency: 3, skip: piBin ? false
     assert.equal(pretend.authStatus.configured, true);
     assert.deepEqual(snapshot.credentials.find((login) => login.providerId === "pretend"), { providerId: "pretend", type: "api_key" });
     assert.doesNotMatch(JSON.stringify(snapshot), /made-up-key|other-key/);
+  });
+
+  test("tells the thinking levels that pi has for each model", async (t) => {
+    const pi = await setUp(t, { modelIds: ["plain", "thinker"] });
+    const levels = (await pi.auth.snapshot()).models.filter((model) => model.providerId === "pretend").map((model) => [model.modelId, model.thinkingLevels]);
+    assert.deepEqual(levels, [["plain", ["off"]], ["thinker", ["off", "minimal", "low", "medium", "high"]]]);
   });
 
   test("swaps a key for a subscription and back, asking which one, with no log-out in between", async (t) => {

@@ -5,6 +5,7 @@ import type {
   NotificationPreferences,
 } from "../src/desktop-state";
 import type { ModelSettingsSnapshot } from "@alamelu-pi/session-driver/runtime-types";
+import { toModelPresets, type ModelPreset } from "../src/model-presets";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -24,6 +25,7 @@ export interface PersistedUiState {
   readonly workspaceOrder?: readonly string[];
   readonly modelSettingsScopeMode?: ModelSettingsScopeMode;
   readonly appGlobalModelSettings?: ModelSettingsSnapshot;
+  readonly modelPresets?: readonly ModelPreset[];
   readonly sidebarCollapsed?: boolean;
   readonly allowMultiple?: boolean;
   readonly enableTransparency?: boolean;
@@ -73,6 +75,7 @@ export async function readPersistedUiState(uiStateFilePath: string): Promise<Leg
           ? parsed.modelSettingsScopeMode
           : undefined,
       appGlobalModelSettings: toPersistedModelSettingsSnapshot(parsed.appGlobalModelSettings),
+      modelPresets: toModelPresets(parsed.modelPresets),
       sidebarCollapsed: typeof parsed.sidebarCollapsed === "boolean" ? parsed.sidebarCollapsed : undefined,
       allowMultiple: typeof parsed.allowMultiple === "boolean" ? parsed.allowMultiple : undefined,
       enableTransparency: typeof parsed.enableTransparency === "boolean" ? parsed.enableTransparency : undefined,

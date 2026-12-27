@@ -273,6 +273,7 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
           supportsImages: row.supportsImages,
           ...(metadata?.contextWindow !== undefined ? { contextWindow: metadata.contextWindow } : {}),
           ...(metadata?.api !== undefined ? { api: metadata.api } : {}),
+          ...(metadata?.thinkingLevels ? { thinkingLevels: metadata.thinkingLevels } : {}),
         };
       })
       .sort((left, right) =>

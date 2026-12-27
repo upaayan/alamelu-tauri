@@ -422,6 +422,7 @@ export async function setSessionModel(
   target: WorkspaceSessionTarget,
   provider: string,
   modelId: string,
+  thinkingLevel?: string,
 ): Promise<DesktopAppState> {
   await store.initialize();
   const sessionRef = toSessionRef(target);
@@ -440,14 +441,19 @@ export async function setSessionModel(
 
     await store.driver.setSessionModel(sessionRef, { provider, modelId });
     syncSessionConfig(store, key, { provider, modelId, modelUnavailable: false });
+    if (thinkingLevel) {
+      await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel);
+      syncSessionConfig(store, key, { thinkingLevel });
+    }
+    const label = `Model set to ${provider}:${modelId}${thinkingLevel ? `, thinking ${thinkingLevel}` : ""}`;
     // A typed /model is used up by the pick; a message already written for this thread is not.
     const keepDraft = !/^\s*\/model(\s|$)/.test(store.sessionState.composerDraftsBySession.get(key) ?? "");
     if (decision.verdict === "warn" && decision.reason) {
       // The switch is allowed, but the user still needs to know what might bite.
-      finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`, keepDraft);
+      finishComposerCommand(store, sessionRef, key, label, keepDraft);
       return store.withError(new Error(decision.reason));
     }
-    return finishComposerCommand(store, sessionRef, key, `Model set to ${provider}:${modelId}`, keepDraft);
+    return finishComposerCommand(store, sessionRef, key, label, keepDraft);
   });
 }
 

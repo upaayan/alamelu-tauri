@@ -1,3 +1,4 @@
+import type { ModelPreset } from "./model-presets";
 import type { RuntimeSettingsSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import type {
   NavigateSessionTreeOptions,
@@ -60,6 +61,7 @@ export const desktopIpc = {
   setDefaultModel: "alamelu-pi:set-default-model",
   setDefaultThinkingLevel: "alamelu-pi:set-default-thinking-level",
   setSessionModel: "alamelu-pi:set-session-model",
+  setModelPresets: "alamelu-pi:set-model-presets",
   setSessionThinkingLevel: "alamelu-pi:set-session-thinking-level",
   loginProvider: "alamelu-pi:login-provider",
   providerLoginStateChanged: "alamelu-pi:provider-login-state-changed",
@@ -316,7 +318,10 @@ export interface PiDesktopApi {
     sessionId: string,
     provider: string,
     modelId: string,
+    /** Set after the model, because pi chooses a level of its own when the model changes. */
+    thinkingLevel?: string,
   ): Promise<DesktopAppState>;
+  setModelPresets(presets: readonly ModelPreset[]): Promise<DesktopAppState>;
   setSessionThinkingLevel(
     workspaceId: string,
     sessionId: string,
