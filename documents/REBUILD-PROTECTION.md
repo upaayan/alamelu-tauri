@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from one commit, pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from commit `3859c26`, pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
@@ -15,6 +15,7 @@ and the app source fixes in the same Git checkout used by GitHub Actions.
 | Losing the composer/driver integration | Await current messages and pass them to the estimator | Integration wiring checks in that gate |
 | `brew upgrade pi-coding-agent` (Mac, since 2026-11-07) | Nothing to re-point; reopen Alamelu Pi so it uses the new version's folder | `pi --version`; reopen the app |
 | New pi in WSL (since 2026-12-27) | Install it into a new folder `~/.local/share/alamelu-pi-runtime/<version>` with its own Node, then re-point the one link. Never `npm install -g` into the toolchain folder: other tools use that Node | `pi --version`; the sign-ins through the installed backend (runbook) |
+| Backend kept alive after the app is gone | It quits when its input closes, once, and lets pi finish saving a login | `tauri-backend-transport.test.mjs`; kill the installed app with a thread open: no backend and no pi left |
 | Quitting the app faster | At least 2.5 s: the app saves a closed thread's messages in that time. At most 18 s, so pi can save a login it is renewing; `lib.rs` waits 20 s | `navigation.spec.ts`, `sidebar-ordering.spec.ts`, `login-change.test.mjs` |
 | Reinstall of `pi-cursor-sdk` (both run stock 0.5.3: Mac since 2026-11-07, WSL since 2026-12-27) | No Pi tool bridge or escaped tool call during summaries (0.5.x: upstream runs compaction/tree summaries in a tool-less summary agent; earlier: omitted/empty tools mean no bridge) | Stock hash check (`--baseline`), then the runtime gates below. No patch: Sudhir keeps the stock adapter |
 | Windows source-only adapter patch (0.3.6 only, until 2026-12-27) | 0.3.6 loads `dist/index.js`; patch all three source AND three compiled files | Manifest loader and all six hashes checked |
@@ -244,6 +245,23 @@ Mac under pi's own Node and in WSL through `wsl.exe`. What to keep in mind when 
 Windows moved from pi 0.85.1 + adapter 0.3.6 straight to this set. Criteria, plan, audit and results:
 `documents/plan-audit-implementation/provider_auth_change_{criteria,plan,audit,implementation}.md`. For Sudhir:
 `documents/provider_login_guide.html`.
+
+## Release 2026-12-27 (evening) — usage per thread, no pi left behind; still pi 1.9.0 + stock adapter 0.5.3
+
+Commit `3859c26`. A line at the message box shows context, tokens and cost of the thread; a click shows them by model. When the app is
+gone (killed or crashed), its backend and pi end by themselves. What to keep in mind when changing or upgrading:
+
+- **The rows follow pi's own split** (`getUsageCostBreakdown` in pi's `usage-totals.js`), rebuilt in `packages/pi-rpc-driver/src/session-usage.ts`
+  from the thread's file; the totals come from `get_session_stats`. Where the two differ, or one gives no answer, the window shows **no line**. If the line
+  disappears after an upgrade, check first whether pi's totals still match the rows.
+- **Flat plans are a list,** `apps/desktop/src/flat-plan-providers.json`. A new flat plan is one word there. Subscriptions are recognised by themselves.
+- **pi gives no context right after a compaction** (`tokens: null`) until the next reply.
+- **The backend ends when its input closes** (`tauri-backend-transport.ts`), the same way as on "shutdown", and pi gets its 18 s. Quitting starts only
+  once: a second quit would cut the saving of a login short.
+- **The Mac app needs signing after `pnpm run package:tauri`:** `node scripts/sign-tauri-candidate.mjs` in `apps/desktop`.
+
+Criteria, plan, audit and results: `documents/plan-audit-implementation/usage_per_thread_{criteria,plan,audit,implementation}.md`. For Sudhir:
+the part "Usage per thread" in `documents/provider_login_guide.html`.
 
 ## Connection, copies and cleanup
 

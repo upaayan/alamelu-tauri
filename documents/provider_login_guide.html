@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Alamelu Pi: provider logins</title>
+<title>Alamelu Pi: provider logins and usage per thread</title>
 <style>
   :root { color-scheme: light dark; --ink: #1c1d20; --soft: #5b5f66; --line: #d9dbe0; --page: #ffffff; --tint: #f4f5f7; }
   @media (prefers-color-scheme: dark) { :root { --ink: #eceded; --soft: #a5a9b0; --line: #3a3c42; --page: #1b1c1f; --tint: #26282c; } }
@@ -14,12 +14,13 @@
   table { width: 100%; border-collapse: collapse; } th, td { text-align: left; vertical-align: top; padding: 9px 10px 9px 0; border-bottom: 1px solid var(--line); }
   th { font-size: 13px; color: var(--soft); font-weight: 600; } td:first-child { width: 47%; }
   b.k { font-weight: 600; background: var(--tint); padding: 1px 3px; border-radius: 4px; white-space: nowrap; }
+  h1.part { margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); }
   ol, ul { margin: 0; padding-left: 20px; } li { margin-bottom: 7px; }
 </style>
 </head>
 <body>
 <main>
-<h1>Alamelu Pi: provider logins</h1>
+<h1>Alamelu Pi: provider logins and usage per thread</h1>
 <p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows.</p>
 
 <h2>What changed</h2>
@@ -31,14 +32,11 @@
   <li>Windows now has the same pi (1.9.0) and Cursor adapter (0.5.3) as the Mac.</li>
 </ul>
 
-<h2>First, on the Windows laptop</h2>
-<p>Your xAI logins there are from August and xAI no longer accepts them. Test says “not working: login rejected” until you press <b class="k">Change Auth</b> on each one you want there and sign in. Cursor works there already. The logins on your Mac are separate and fine.</p>
-
 <h2>What to try, on both</h2>
 <table>
   <tr><th>Do this</th><th>You should see</th></tr>
   <tr><td>Click “Alamelu Pi” at the top left, then Settings, then Providers.</td><td>Your logins under “Configured”, each marked “Subscription · saved, not tested” or “API key · saved, not tested”. A key that comes from outside pi says “Environment variable” or “Configured externally” instead; it has Test, but no Change Auth or Log out.</td></tr>
-  <tr><td>Press <b class="k">Test</b> on “xAI SuperGrok i2o”, then on “Cursor”.</td><td>“working, tested” with the time. The first takes about 2 seconds, Cursor 20 to 30. On Windows, xAI shows this only after you have signed in there.</td></tr>
+  <tr><td>Press <b class="k">Test</b> on “xAI SuperGrok i2o”, then on “Cursor”.</td><td>“working, tested” with the time. The first takes about 2 seconds, Cursor 20 to 30.</td></tr>
   <tr><td>Press <b class="k">Change Auth</b> on “Cursor”, then Cancel.</td><td>The window closes. The login and its test result are as before.</td></tr>
   <tr><td>Next time a login really needs changing: <b class="k">Change Auth</b>, finish it, go back to an open thread and send a message.</td><td>The reply comes on the new login, in the same thread.</td></tr>
 </table>
@@ -55,6 +53,39 @@
   <li><b>It waits up to 2 minutes</b> before saying “no answer in time”, because Cursor can be slow to start.</li>
   <li><b>Quitting can take up to 20 seconds</b> if pi is just renewing a subscription. Normally it takes about 3, as before. Stopping pi in the middle would lose that login.</li>
 </ol>
+
+<h1 id="usage" class="part">Usage per thread</h1>
+<p class="soft">One quiet line under the message box, in every thread that has a reply. Same on the Mac and on Windows.</p>
+<p><b class="k">Context 233k / 1M (22%) · 4.6M tokens in all · covered by your plan</b></p>
+<ul>
+  <li><b>Context</b> shows how much of the model’s room the thread is using now.</li>
+  <li><b>Tokens in all</b> counts everything used since the thread began. It can be much higher than the context.</li>
+  <li><b>Cost</b> is pi’s estimate at list price (“about $0.46”), not a bill.</li>
+</ul>
+
+<h2>What to try, on both</h2>
+<table>
+  <tr><th>Do this</th><th>You should see</th></tr>
+  <tr><td>Open a thread that has a reply and look under the message box.</td><td>The line, for old threads too. Nothing is sent for it.</td></tr>
+  <tr><td>Click the line.</td><td>The exact numbers, and one row per model with its replies, tokens and cost. Escape or a click elsewhere closes it.</td></tr>
+  <tr><td>Send a message.</td><td>The line has new numbers after the reply.</td></tr>
+  <tr><td>Pick another model in the thread.</td><td>The context is now measured against that model’s size.</td></tr>
+  <tr><td>After pi has shortened a long thread:</td><td>“Context known after the next reply”. pi doesn’t know it before that.</td></tr>
+</table>
+
+<h2>What I chose for you</h2>
+<p>Tell me if you want any of these changed.</p>
+<ol>
+  <li><b>“Covered by your plan”</b> stands for every subscription login, and for Cursor, OpenCode Go and Z.ai, as you said. No amount is shown for those, even where pi has a price.</li>
+  <li><b>It goes by the login you have today.</b> pi doesn’t record which login an old reply used.</li>
+  <li><b>“No price”</b> appears where pi has none, Moonshot for example. Never $0.</li>
+  <li><b>In a mixed thread</b> the amount is only the part a price applies to, and the rest is named: “about $0.46 + your plan + no price”.</li>
+  <li><b>Only real replies are counted.</b> A step where the model only uses a tool adds its tokens, but is no reply.</li>
+  <li><b>If the numbers don’t add up</b> while pi is still working, the line disappears until the next refresh. It never shows figures that disagree.</li>
+</ol>
+
+<h2>Also fixed</h2>
+<p>If the app crashes or is killed, the pi processes behind it now end by themselves, usually in a few seconds. It can take longer if pi is just saving a renewed login. Before, they stayed running.</p>
 </main>
 </body>
 </html>

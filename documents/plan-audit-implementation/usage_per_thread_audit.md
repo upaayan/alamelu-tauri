@@ -168,3 +168,34 @@ Verdict: PASS
 
 State: `usage_per_thread_check_2.json` (criteria 1 to 9; 10 and 11 follow the commit). Model `liquid/d1-ultra-20261015`, call `gen-dec-1798387539-OLtZEkGRoRYxVDjyQTiQ`, cost $0.00017.
 Criteria not met 0.09, scope breached 0.06, scope missing 0.15. No flag. Next: commit, build, install on both machines.
+
+## Deployment Verification Audit Round 1
+
+Sudhir should see usage on existing threads on both machines, keep the same threads and Mac signature, and have pi exit safely when the app disappears. I checked the installed Mac files, GitHub run, Windows scripts and replies, three pictures and release records. I used the recorded process checks without starting either app or using the relay.
+
+### Criteria
+
+- **8 · Met.** The installed Mac check reports all three processes gone in 2.7 seconds after a kill and within 3 seconds on normal quit. On Windows, `winvanish.mjs:37–52` closed the installed backend’s input with a thread open. `out.alpi17983878624622` shows exit 0 after 2,534 ms and the count for that private WSL folder falling from one to zero. The normal Windows close was before installation, as recorded. The renewal and duplicate quit tests from implementation still apply.
+- **10 · Met.** Local `main`, `origin/main` and run `52134902920` agree on `3859c26`. Both compatibility jobs and Windows AMD64 succeeded. The Mac job was queued when checked. The local Mac build and installed app share the “Alamelu Pi Local Code Signing” identity, hardened runtime and backend hash. The installed and retained Mac apps passed strict signature verification. The Windows installer hash matches `install2.sh:16`, installation returned 0 and the full installed backend hash matches the Mac. Both old apps were kept.
+- **10 · Threads and display.** Before and after counts, list marks and three file marks agree on each machine. I also checked the current Mac marks. The Mac picture gives 4,551,529 total tokens and 22% context. Windows accessibility output supplies the line cropped from the picture. Its four counts sum to 108,595, matching the file check. The recorded $0.00255 fits “less than $0.01”. The six Windows threads remained idle and the saved draft length stayed at eight.
+- **11 · Records ready for the planned commit.** The signing correction agrees with the separate packaging and signing commands. I verified card `mem_4ae3feb15cad`, all 32 Mac kit entries against the manifest and repository, and the matching transfer manifest. Both Windows and WSL reported zero differences. WSL passed the stock adapter baseline. The guide is readable and gives steps and expected results. The feature commit also contains two records of the separately approved Windows default model change, which explain the retired xAI warning. The documentation commit and push remain pending as stated in the brief.
+
+### Findings
+
+**D1-1 · low · 11 — The guide overstates what the two token counts tell you.** `provider_login_guide.html:61–62,69` says the total is much larger and a new thread is cheaper and usually sharper. The test at `thread-usage.spec.ts:159` shows 10k for both. Starting over may cost the same on a flat plan, and the percentage tells Sudhir nothing about answer quality. Use “Context shows how much room the model is using now. The total counts all tokens used since the thread began. It can be much higher.” Start the check with “Open a thread that has a reply.”
+
+**D1-2 · low · 8, 11 — The crash note promises a short wait every time.** `provider_login_guide.html:88` says “within a few seconds”. That matches the two checks, but the same shutdown path allows 18 seconds to finish saving (`rpc-desktop-driver.ts:38–40,193–206`). Say “Pi usually stops in a few seconds. It can take longer if it’s saving a renewed login.”
+
+**D1-3 · low · 11 — The upgrade note gives only one diagnosis for a missing line.** `REBUILD-PROTECTION.md:254–256` and the version card say pi must be counting something new. A missing answer or unreadable thread file also hides the line (`pi-rpc-driver.ts:634–644`, `session-usage.test.mjs:91–96`). To avoid sending the next check down the wrong path, say “If the line disappears after an upgrade, check whether pi’s totals still match the rows.”
+
+Verdict: PASS
+
+## Deployment Verification Response Round 1
+
+Builder: Claude Opus 5.6. All three accepted and fixed, wording only, so no further round is needed.
+
+- **D1-1 Accepted.** The guide says what the two counts are and no longer promises that a new thread is cheaper or sharper; the first step says "a thread that has a reply".
+- **D1-2 Accepted.** The crash note says "usually in a few seconds" and that saving a renewed login can take longer.
+- **D1-3 Accepted.** `REBUILD-PROTECTION.md` and the memory card say to check first whether pi's totals still match the rows. The three kits were synced again.
+
+The lifecycle ends here: Astra's session is closed, the second commit holds the records.

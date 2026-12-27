@@ -25,7 +25,7 @@ under one cent reads "less than $0.01".
 | `tauri-functional-smoke` (real, one small message to Cursor `auto`) | 2 passed |
 | Core window tests, whole, in four parts at once, with `thread-usage.spec.ts` (2) | 85 passed, 9 skipped (as before), 1 failed: `provider-settings.spec.ts:106` |
 | That test, repeated 6 times on its own | 6 passed |
-| `pnpm run package:tauri` | exit 0, signed app |
+| `pnpm run package:tauri` | exit 0 (corrected 27 Dec, 21:37: this app was not signed yet; `sign-tauri-candidate.mjs` does that at the installation) |
 
 The one failure waited 5 s for pi's own answer to the sign-in window while the four parts and the unit tests ran at once; this work does not touch that path.
 
@@ -82,3 +82,32 @@ Criteria 10 and 11 follow with the installation.
 
 The one failure is another test than in round 1, again a wait of 5 s for pi's own work. Measured from the recordings: the logout takes 0.9 to 1.9 s on its own; in the
 failed run opening the window took 9.6 s instead of 1.0 to 1.3 s, so the Mac was about eight times slower with four parts at once. Nothing in the logout waits for the usage.
+
+## Installation (27 Dec 2026, 21:36 to 21:43)
+
+**One commit, both machines:** `3859c26` on `main`, pushed. GitHub "Native builds" run `52134902920` on that commit: both compatibility jobs and the Windows AMD64
+build succeeded.
+
+| | Mac | Windows + WSL |
+| --- | --- | --- |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | the run's installer, sha256 `2655dd19...7f77199`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `0ef42039c5064e18...d2ed0256` | the same `0ef42039c5064e18...d2ed0256` |
+| Signature | valid, "Alamelu Pi Local Code Signing", hardened runtime | not signed, as before |
+| pi and adapter | not touched: 1.9.0, stock 0.5.3 | not touched: 1.9.0, stock 0.5.3 |
+| Threads before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | 6, 0 archived, 4 folders, list mark `48f30aa396ea`: same; thread files and window state unchanged by the installer |
+| Login, settings and model files | `a7583f2a9bd4`, `46bd4b7409c0`, `3ffed7b94fd4`: same | `3914362e052a`, `aa2a18773830`, `9b0e5a9a0244`: same |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-usage-20261227` | `Alamelu Pi Maintenance\app-before-usage-20261227` |
+| **The line, on a thread he already had, nothing sent** | `Context 233k / 1M (22%) · 4.6M tokens in all · covered by your plan` | `Context 19k / 1M (2%) · 109k tokens in all · less than $0.01` |
+| **The details** | 1,104,957 + 40,472 + 3,406,100 + 0 = 4,551,529, the row's total; `google-ai-ultra/gemini-4-neon`, 5 replies | 19,533 + 2,127 + 86,935 + 0 = 108,595, the same as in the thread's file; pi recorded $0.00255 there, one model (`meta/muse-spark-1.3-contributor`) |
+| **App gone** (private folder, made-up provider, a thread open) | installed app killed: app, backend and pi all ended after 2.7 s | installed backend, its input closed: ended by itself after 2.5 s; pi in WSL 1 before, 0 after |
+| Normal quit | with his thread open: all 3 processes ended within 3 s | window closed normally before the installation: ended within 4 s |
+
+The Windows window that was closed for this was the one I had opened at 19:47; all six threads were idle, and the one unsent draft (8 characters) was saved and is still there. The
+new app was opened there again at 21:41 and left open, on the thread instead of on Settings. Pictures: `/private/tmp/alpi-next/usage-mac-installed.png`,
+`/private/tmp/alpi-wsl/window2.png` (cut off by the laptop's screen scaling; the line and the details were read through Windows' own accessibility interface).
+
+**Records:** `REBUILD-PROTECTION.md` (new section, the row on the vanished app, last verified release); the guide `documents/provider_login_guide.html` has the part "Usage per
+thread", and its note on the xAI logins on Windows is gone because Sudhir has signed in there; the repo-memory card
+on Alamelu Pi's versions replaced (new: `mem_fb9fcbd75d92`, global like the old one; `memory_check`: OK); the maintenance kits on the Mac, in WSL and on Windows synced: 32 files each, one
+changed (`REBUILD-PROTECTION.md`), all equal to the manifest; the adapter check from the WSL copy: PASS, stock 0.5.3. My temporary files on the laptop are in WSL's trash
+(`alpi-temp-20261227-usage`); no relay objects of mine are left.
