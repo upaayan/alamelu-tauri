@@ -2,6 +2,10 @@ name: Upgrade compatibility (no Rust)
 
 on:
   workflow_call:
+    inputs:
+      os:
+        description: The machine to check on, as a JSON list; both without it
+        type: string
   workflow_dispatch:
   pull_request:
 
@@ -13,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: ${{ fromJSON(inputs.os || '["macos-15", "windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

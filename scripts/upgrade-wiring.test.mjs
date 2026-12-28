@@ -15,11 +15,19 @@ test('Tauri packaging and backend rebuilds schedule the gate', () => {
   assert.match(scripts['build:tauri:backend'], /^pnpm --dir \.\.\/\.\. run verify:upgrade &&/);
   assert.match(scripts['build:tauri:assets'], /pnpm run build:tauri:backend/);
   assert.equal(json('apps/desktop/src-tauri/tauri.conf.json').build.beforeBuildCommand, 'pnpm run build:tauri:assets');
-  const workflow = read('.github/workflows/native-build.yml');
-  for (const job of ['macos-apple-silicon', 'windows-amd64']) {
-    assert.match(workflow, new RegExp(`  ${job}:\\r?\\n    needs: compatibility`));
+  // Each build needs the check of its own platform and no other: Windows must not wait for a free Mac machine.
+  const workflow = read('.github/workflows/native-build.yml').replaceAll('\r', '');
+  for (const [job, check, os, platform] of [
+    ['macos-apple-silicon', 'compatibility-macos', 'macos-15', 'macos'],
+    ['windows-amd64', 'compatibility-windows', 'windows-2022', 'windows'],
+  ]) {
+    const when = `    if: \${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == '${platform}' }}\n`;
+    assert.ok(workflow.includes(`  ${check}:\n${when}    uses: ./.github/workflows/upgrade-compatibility.yml\n    with:\n      os: '["${os}"]'\n`), check);
+    assert.ok(workflow.includes(`  ${job}:\n    needs: ${check}\n${when}`), job);
   }
-  assert.match(workflow, /uses: \.\/\.github\/workflows\/upgrade-compatibility.yml/);
+  const check = read('.github/workflows/upgrade-compatibility.yml');
+  assert.ok(check.includes(`os: \${{ fromJSON(inputs.os || '["macos-15", "windows-2022"]') }}`));
+  assert.ok(check.includes('runs-on: ${{ matrix.os }}'));
 });
 
 test('Tauri packages retain the standalone recovery kit', () => {

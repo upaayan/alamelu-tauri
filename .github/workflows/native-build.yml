@@ -28,11 +28,21 @@ env:
   PNPM_VERSION: "11.5.2"
 
 jobs:
-  compatibility:
+  # One check per platform, so that the Windows installer doesn't wait for a free Mac machine.
+  compatibility-macos:
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos' }}
     uses: ./.github/workflows/upgrade-compatibility.yml
+    with:
+      os: '["macos-15"]'
+
+  compatibility-windows:
+    if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows' }}
+    uses: ./.github/workflows/upgrade-compatibility.yml
+    with:
+      os: '["windows-2022"]'
 
   macos-apple-silicon:
-    needs: compatibility
+    needs: compatibility-macos
     if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos' }}
     name: macOS Apple Silicon
     runs-on: macos-15
@@ -83,7 +93,7 @@ jobs:
         run: pnpm run smoke:tauri:packaged
 
   windows-amd64:
-    needs: compatibility
+    needs: compatibility-windows
     if: ${{ github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows' }}
     name: Windows AMD64
     runs-on: windows-2022
