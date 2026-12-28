@@ -1,0 +1,42 @@
+Mon Dec 28 22:34:57 IST 2026
+pi running before: 0
+model runs on /home/ubuntu/.local/share/alamelu-pi-runtime/1.9.0/node/bin/node
+/tmp/alpi-gate-20261228/up
+backend 9f9779d36ab042cf7803 | node v24.18.0
+ok   the Cursor adapter is loaded from the private settings 45 providers
+ok   thread opened model {"provider":"sample","modelId":"sample-a","thinkingLevel":"off"}
+ok   tool turn: pi read marker.txt 
+ok   manual compaction 212 characters
+ok   tool turn after the manual compaction 
+ok   automatic compaction 212 characters
+ok   no tool text in the summaries 
+ok   tool turn after the automatic compaction 
+     closed in 2524 ms
+ok   same thread after closing and starting again error: none
+ok   model switched after two compactions, saved as model_change error: none
+ok   the other model answers in the same thread 
+ok   one thread file, same id, same lines before cwd in the file: /tmp/alpi-gate-20261228/work
+     closed in 2530 ms
+ALL OK
+exit 0
+bye
+== what the made-up model was asked
+{"model":"sample-a","kind":"wants tool","tools":4,"last":"Please read the marker file","knowsSummary":false}
+{"model":"sample-a","kind":"after tool","tools":4,"last":"The marker word is PEACOCK-27.\n","knowsSummary":false}
+{"model":"sample-a","kind":"answer","tools":4,"last":"Second question","knowsSummary":false}
+{"model":"sample-a","kind":"summary","tools":0,"knowsSummary":false}
+{"model":"sample-a","kind":"summary","tools":0,"knowsSummary":false}
+{"model":"sample-a","kind":"wants tool","tools":4,"last":"Please read the marker file again","knowsSummary":true}
+{"model":"sample-a","kind":"after tool","tools":4,"last":"The marker word is PEACOCK-27.\n","knowsSummary":true}
+{"model":"sample-a","kind":"answer","tools":4,"last":"Now fill it up","knowsSummary":true}
+{"model":"sample-a","kind":"summary","tools":0,"knowsSummary":true}
+{"model":"sample-a","kind":"summary","tools":0,"knowsSummary":false}
+{"model":"sample-a","kind":"wants tool","tools":4,"last":"Please read the marker file a third time","knowsSummary":true}
+{"model":"sample-a","kind":"after tool","tools":4,"last":"The marker word is PEACOCK-27.\n","knowsSummary":true}
+{"model":"sample-b","kind":"answer","tools":4,"last":"Which model are you?","knowsSummary":true}
+his logins, settings and thread files unchanged
+pi running after: 0
+alpi-gate-20261228
+alpi-install-20261228c
+gate-wsl
+tmp.H0zPPv7Uow

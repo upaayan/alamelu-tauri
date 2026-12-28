@@ -85,3 +85,48 @@ Before that, on earlier states of the evening: the whole window set four times (
 - **Windows:** GitHub compiled the states of 20:59, 21:21 and 21:50 (nothing in Rust changed after that), ran their Rust tests and packed the installer.
 
 At 21:40 a helper's `pnpm` call with a scratch HOME reinstalled `node_modules`; it was put back from the lock file, Electron from the cached archive (checksum checked). All results above are from after that.
+
+## Installation (28 Dec 2026)
+
+Commit `5895a4e` on `main`.
+
+| | Mac, 22:16 | Windows + WSL, 22:20 to 22:28 |
+| --- | --- | --- |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | GitHub run `52339703153` (its Windows job passed), installer sha256 `e667285a...89fc1212`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `9f9779d36ab042cf...c3e114b6`, same as the tested build | the same `9f9779d36ab042cf...c3e114b6` |
+| Signature | valid, checked with `codesign --verify --deep --strict` | not signed, as before |
+| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | 6, 0 archived, 4 folders, list mark `48f30aa396ea`: same |
+| Thread files | the app's thread files, one mark over all: `d9f3a5bddf507020`: same | installer changed nothing; the folder in the first line of 6 files corrected before it, see below |
+| Window state | only "last looked at" differs; the one draft is there | the one draft (8 characters) is there |
+| Login, settings and model files, before and after | `22396f495357`, `46bd4b7409c0`, `3ffed7b94fd4`: same | `3914362e052a`, `aa2a18773830`, `9b0e5a9a0244`: same |
+| Old version kept | `/Applications/Alamelu Pi Tauri.app.before-all-faults-20261228`; his data in `~/Library/Application Support/Alamelu Pi/before-all-faults-20261228` | `Alamelu Pi Maintenance\app-before-all-faults-20261228`; the thread files in the app's data folder, `thread-files-before-20261228-222102` |
+| The new app opened on a thread he already had | thread, folders, model and usage line there; closed within 4 s, the backend and pi ended | thread, "Meta · Meta Muse Spark 1.3 Contributor high", usage line there; closed within 3 s, no pi left |
+
+Nothing was typed or sent in his threads. On the Mac the theme had stayed on Light from my own test with made-up data; it is on System again.
+
+**The laptop's thread files** (`scripts/fix-thread-folders.py --apply`, same sha256 as in the commit, app closed): 6 of 6 corrected from `lazytrade` to `alamelu` (4), `lazydata` and `pocketdoc`; 12, 33, 8, 4, 71 and 16 messages both ways by pi's own count, as in the rehearsal; every line after the first is unchanged (marks per file before and after are the same). One file that is not in the app's list was left alone.
+
+**Seen on the laptop itself:** two starts at the same moment and a third one later: one app, one window; closed and started again after 0.3 s: the new one stands; no console window. pi works in `/home/ubuntu/playground/alamelu`, the folder of the open thread; the app's terminal opens there too, and its shell ended with the app.
+
+**A check that was wrong until today:** pi calls its process just `pi`, so a count by `--mode rpc` finds none in WSL, also when one runs. "No pi left" in the laptop records of 27 and 28 December rested on that count. Counted by name now: one while the app is open, none after it closes.
+
+**Not checked, only he can:** cells copied from Excel, a click on a notification, a sign-in through the browser on Windows. On the laptop pi has no saved trust for `alamelu`: AGENTS.md is read, the folder's own `.pi` add-ons stay off until he starts pi there once in a terminal and trusts the folder.
+
+**Records and copies:** `REBUILD-PROTECTION.md`; maintenance kits on the Mac, in WSL and on Windows: 32 files each, equal to the manifest; adapter check from the kit on the Mac and in WSL: PASS, stock 0.5.3. The installer, the folder tool, the picture and the kit file are out of the relay's bucket again; my temporary files are in WSL's trash (`alpi-temp-20261228-all-faults`). State read after that (22:29): same threads, draft and logins, app closed.
+
+**Release checks 3 and 4 of `REBUILD-PROTECTION.md`, run after Astra's D1-01** (Mac 22:36, laptop 22:35; scripts and output in `documents/release-evidence/all-faults-20261228/`). Through the installed backend (`9f9779d3...`) on each machine, pi 1.9.0, the stock Cursor adapter loaded from private settings (without it that line fails), a throwaway thread and a made-up model; no login used, nothing sent to a provider. On the laptop: Windows' Node, `wsl.exe`, pi in WSL. The same result on both:
+
+| Check | Result |
+| --- | --- |
+| Tool turn: pi reads a file in the thread's folder | word found |
+| Manual compaction, then a tool turn | summary 212 characters, main and prefix part each written; tool turn fine |
+| Automatic compaction (context full), then a tool turn | second summary 212 characters; tool turn fine |
+| Tool text in the summaries | none; the summary requests carried no tools |
+| Closed, started again | same thread, no error; closed in 2.5 s |
+| Model switched after two compactions | saved as `model_change`, the other model answers |
+| Thread file | still one, same id, right folder in its first line |
+| His threads, logins, settings | unchanged; no pi left |
+
+Check 4's window test, `compacted-model-switch.spec.ts`, passed in tonight's whole set (22:04 to 22:11). The adapter's own summary with a real Cursor model is from 27 December, on the laptop, with the same pi 1.9.0 and adapter 0.5.3 (`provider_auth_change_implementation.md`); it was not repeated, because it uses his Cursor plan and neither has changed since.
+
+**Closed at 22:40:** Astra's Deployment Verification Audit Round 2: PASS, no findings. The kits on all three places hold the final rebuild notes (32 files each, equal to the manifest). Global memory card replaced (`mem_4adf5e78b5c3`); the September card "Windows build pending" retired.

@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, both machines from commit `9201146`, pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, both machines from commit `5895a4e`, pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
@@ -20,6 +20,7 @@ and the app source fixes in the same Git checkout used by GitHub Actions.
 | Reinstall of `pi-cursor-sdk` (both run stock 0.5.3: Mac since 2026-11-07, WSL since 2026-12-27) | No Pi tool bridge or escaped tool call during summaries (0.5.x: upstream runs compaction/tree summaries in a tool-less summary agent; earlier: omitted/empty tools mean no bridge) | Stock hash check (`--baseline`), then the runtime gates below. No patch: Sudhir keeps the stock adapter |
 | Windows source-only adapter patch (0.3.6 only, until 2026-12-27) | 0.3.6 loads `dist/index.js`; patch all three source AND three compiled files | Manifest loader and all six hashes checked |
 | pi in the wrong folder on Windows (repaired 2026-12-28) | `~/.bashrc` in WSL ends in another folder, so pi, the terminal and the model query change to the thread's folder after it (`WSL_PI_LAUNCH`, `ALAMELU_PI_FOLDER`). A new way to start pi in WSL must do the same. pi finds a thread only from the folder its file names: `scripts/fix-thread-folders.py` corrects old files | `rpc-client.test.mjs`, `terminal-service.test.mjs`, `test-fix-thread-folders.py` |
+| Counting pi processes | pi calls its process just `pi`; a search for `--mode rpc` finds none in WSL, also when one runs. Count with `ps -eo comm \| grep -cx pi` | seen on the laptop, 2026-12-28 |
 | Saved threads, texts and settings | Every file is written beside and then replaced; only a missing file counts as new, an unreadable one is kept and named; one change of a file at a time; at quit all steps run, also after a failed one | `thread-store`, `transcript-store`, `settings-store`, `message-box` tests |
 | Two copies of the app on Windows | Two mutexes in `lib.rs`: one app owns the threads; a start during its closing waits for its end. A test start on the laptop ends at once while the app is open | Rust test `only_one_start_at_a_time_is_the_first_and_the_next_waits_for_its_end` (Windows only, on GitHub) |
 | Upgrade of xterm | The terminal tells a paste from an answer to the replay by a mark inside xterm 6.0.0 | `terminal-panel.test.mjs` |
@@ -167,6 +168,9 @@ actual package manifest, never `--extension src/index.ts` as a substitute.
    On Windows additionally exercise the native backend → `wsl.exe` → Pi path;
    assert the intended resumed session and persisted `model_change`, not just
    absence of an error. Never test by prompting or compacting the owner's task.
+   Checks 3 and 4 through the installed backend, with a made-up model and no login: `documents/release-evidence/all-faults-20261228/`,
+   `mac.sh` and `windows-wsl.sh` (under a minute each). They belong to every release, also when pi has not changed. Compaction by the
+   Cursor adapter itself needs a real Cursor model: after an upgrade of pi or the adapter.
 5. Compare the candidate and installed backend hashes on both platforms for the
    same release. Retain Windows node-pty/native executable when shipping only JS.
    Do not copy Mac native dependencies. A future backend hash may legitimately

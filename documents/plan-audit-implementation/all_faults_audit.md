@@ -365,3 +365,37 @@ R4-01 accepted and repaired by the chief: scope changes go one after the other (
 ## Decision-model check 3 (implementation)
 
 State `all_faults_check_3.json`, model `liquid/d1-ultra-20261015`, call `gen-dec-1798476183-HKT5Yec7Kt8sP0ybJD2U`: criteria_not_met 0.22, scope_breached 0.07, scope_missing 0.22; cost $0.0003. No flag.
+
+## Deployment Verification Audit Round 1
+
+One medium finding about release verification. Criteria 3 and 5 pass. I found no evidence of lost data or a mismatch between the installed backends.
+
+**D1-01 · medium · The last verified release was advanced to `5895a4e` without evidence for the installed compaction and model-switch checks.** Criterion 2 accepts the cheaper tests for the individual faults. The separate installed runtime checks in `REBUILD-PROTECTION.md` were also on the round 3 installation list. They matter here because the app changed how it handles compaction and how it starts pi in WSL. The unchanged pi and adapter versions and the real-pi driver run cover only part of that path. The laptop report at `deploy-evidence.txt:294–298` explicitly identifies the stock adapter check as baseline only. Opening an existing thread shows its current model but cannot establish that a switch after compaction persists in the intended resumed thread.
+
+**Smallest remedy.** Keep the verified-release claim pending until the release record links the applicable results. Reuse evidence that already covers the same runtime and path. For any missing coverage, use private test sessions with the normally loaded adapter to verify manual and automatic summaries and the following tool turn. Confirm the model switch after two compactions on the current desktop build and through the native Windows backend into WSL, including the resumed ID and saved `model_change`. No change to the owner's threads or logins is needed.
+
+### Checks accepted
+
+- **Criterion 2.** I accept the named Windows gaps as unverified on the laptop. These are links, Skills folder, notification sound and click, full browser sign-in URL, Linux attachment paths, shell by name, Unicode paste and slow or absent WSL. The packaged Mac notification click and typing in its terminal were also untested. The click fault concerned Windows, and the terminal behavior has cheaper tests. I would require no additional native run for those items. The laptop log does show a single window across repeated starts, restart during closing, pi and the terminal shell in the selected folder, and exit. The count by process name found pi while open and none after closing.
+- **Criterion 3, Mac.** The shared catalog matches the backup on all 274 thread IDs, 5 archived and 12 folders. Its differences are answer previews and timestamps. I reproduced the thread-file mark `d9f3a5bddf507020`. In the active `com.alamelu.pi.tauri` data, all 35 attachment files and 41 transcripts match the kept copies byte for byte. The draft matches and only `lastViewedAtBySession` changed in the window state. Login, settings and model marks match.
+- **Criterion 3, laptop.** The closed-app check and copies precede the correction. Comparing the three per-file reports in `deploy-evidence.txt` gives six corrected IDs, four in alamelu, one in lazydata and one in pocketdoc. The counts stayed 12, 33, 8, 4, 71 and 16, with identical marks after the first line. The unlisted seventh file stayed put. The installer reported unchanged threads and window state. The final report still has six threads, the eight-character draft and matching login, settings and model marks.
+- **Criterion 5.** HEAD on main is `5895a4e`. The remaining diff contains the installation and rebuild notes. Both Mac bundles passed deep strict signature verification. The current backend's full SHA-256 matches the laptop output at line 110. The prior Mac bundle is present and the Windows installer log confirms the prior app was kept. All 32 Mac kit files match their manifest, including the updated rebuild notes. The laptop records both kits matching.
+- **R4-01.** The repair queues scope changes through `lastScopeChange` before comparing the requested scope with the current one. A rejection releases the queue. The new test delays the first save in each direction and checks the final click in memory and on disk. I reviewed the code and test without running either.
+
+I used read-only Mac checks and the supplied laptop log. I did not launch the app or access the laptop, relay or bucket.
+
+Verdict: REVISE
+
+## Deployment Verification Response Round 1
+
+**D1-01 accepted.** I had taken those checks over in round 3 and then left them out because pi had not changed; the app's way to pi had. Run now on both machines through the installed backend: manual and automatic compaction, a tool turn after each, closing and starting again, model switch after two compactions with the saved `model_change`, same thread id and file. Results in the implementation record, scripts and output in `documents/release-evidence/all-faults-20261228/`. Reused: the window test of tonight's final set, and the Cursor adapter's own summary of 27 December (same pi and adapter). The rebuild notes now say that these checks belong to every release and where the scripts are.
+
+## Deployment Verification Audit Round 2
+
+**D1-01 closed. No new findings.** I ran `mac.sh` once against the installed backend with private data and the local sample model. It reported `ALL OK` and exit 0. I reviewed the supplied Windows Node → `wsl.exe` → pi run without accessing the laptop. Both used backend `9f9779d36ab042cf7803…`, matching the installation verified in round 1.
+
+All 13 recorded model requests matched across my run, `mac.txt` and `windows-wsl.txt`. Manual and automatic compaction each produced a 212-character summary from two requests with no tools. Pi read the marker successfully before compaction and after each one. After restarting the backend, the check selected the same thread ID, found the saved `model_change` and received a reply from `sample-b` with the summary in context. The session remained in one file with the same name and ID. The file check establishes that the line count grew, without comparing the earlier lines byte for byte.
+
+I accept the recorded desktop window test and the 27 December Cursor summary result for unchanged pi 1.9.0 and stock adapter 0.5.3. This release exercised the changed backend paths on both machines with the adapter loaded. The new rebuild note retains those checks for every release. No live Cursor request was authorized or made in this review.
+
+Verdict: PASS
