@@ -3,7 +3,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, relative } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { launchDesktop, makeUserDataDir, makeWorkspace, openNewThread, seedAgentDir, seedSessionFixture, type SeededSession } from "../helpers/electron-app";
+import { askPi, launchDesktop, makeUserDataDir, makeWorkspace, openNewThread, pasteTinyPng, seedAgentDir, seedSessionFixture, type SeededSession } from "../helpers/electron-app";
+import type { PiDesktopApi } from "../../src/ipc";
 
 const preset = (name: string, provider: string, modelId: string, thinkingLevel: string) => ({ name, provider, modelId, thinkingLevel });
 
@@ -48,7 +49,7 @@ async function setUp(name: string, options: { readonly presets?: readonly unknow
   await writeFile(join(agentDir, "extensions", "slow.ts"), `export default (pi) => pi.on("model_select", (event) =>
     event.model.id === "second-1" ? new Promise((resolve) => setTimeout(resolve, 2000)) : undefined);`);
   if (options.presets) await writeFile(join(userDataDir, "ui-state.json"), JSON.stringify({ version: 9, modelPresets: options.presets }));
-  await seedSessionFixture(agentDir, workspacePath, "Preset fixture", options.fill ?? ((session) => {
+  const file = await seedSessionFixture(agentDir, workspacePath, "Preset fixture", options.fill ?? ((session) => {
     session.appendModelChange("first", "first-1");
     session.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
     session.appendMessage(answer);
@@ -63,6 +64,8 @@ async function setUp(name: string, options: { readonly presets?: readonly unknow
       const files = (await readdir(agentDir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
       return Promise.all(files.sort().map(async (file) => [relative(agentDir, file), await readFile(file, "utf8")]));
     },
+    /** What pi itself says about the thread. */
+    pi: () => askPi(agentDir, workspacePath, file),
     settingsUntouched: async () => (await readFile(join(agentDir, "settings.json"), "utf8")) === settings,
     close: () => server.close(),
   };
@@ -267,6 +270,83 @@ test("is renamed, moved and deleted in Settings, and greyed with the reason whil
     await chip(page, "Big").click();
     await expect(chosen(page)).toHaveText(["second · second-1", "high"], { timeout: 15_000 });
     expect(app.requests).toEqual([]);
+  } finally {
+    await harness.close();
+    app.close();
+  }
+});
+
+test("shows the thinking level pi has after a model or level is picked by hand, and keeps the started message", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp("level-workspace", {
+    fill: (session) => {
+      session.appendModelChange("first", "first-1");
+      session.appendThinkingLevelChange("high");
+      session.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
+      session.appendMessage(answer);
+    },
+  });
+  const harness = await app.launch();
+  try {
+    const page = await harness.firstWindow();
+    const message = page.getByTestId("composer");
+    const pickModel = async (name: RegExp) => {
+      await chosen(page).first().click();
+      await page.locator(".model-selector__dropdown").getByRole("button", { name }).click();
+    };
+    await expect(chosen(page)).toHaveText(["first · first-1", "high"]);
+    // pi goes back to its default level, "low", when the model changes.
+    await pickModel(/second-1/);
+    await expect(chosen(page)).toHaveText(["second · second-1", "low"], { timeout: 15_000 });
+    expect(await app.pi()).toBe("second second-1 low");
+
+    await message.fill("My question");
+    await pasteTinyPng(page);
+    await expect(page.locator(".composer-attachment")).toHaveCount(1);
+    await pickLevel(page, "low", "High");
+    await expect(chosen(page)).toHaveText(["second · second-1", "high"]);
+    await expect(message).toHaveValue("My question");
+    await expect(page.locator(".composer-attachment")).toHaveCount(1);
+    expect(await app.pi()).toBe("second second-1 high");
+
+    // A command that was saved with the thread doesn't take the message typed over it along; one still there is used up.
+    const saved = () => page.evaluate(async () => (await (window as unknown as { piApp: PiDesktopApi }).piApp.getState()).composerDraft);
+    await message.fill("/thinking");
+    await expect.poll(saved).toBe("/thinking");
+    await message.fill("My second question");
+    await pickLevel(page, "high", "Low");
+    await expect(chosen(page)).toHaveText(["second · second-1", "low"]);
+    await expect(message).toHaveValue("My second question");
+    await message.fill("/thinking");
+    await expect.poll(saved).toBe("/thinking");
+    await pickLevel(page, "low", "High");
+    await expect(message).toHaveValue("");
+    await expect(chosen(page)).toHaveText(["second · second-1", "high"]);
+
+    await message.fill("/thinking medium");
+    await message.press("Enter");
+    await expect(chosen(page)).toHaveText(["second · second-1", "medium"]);
+    await expect(message).toHaveValue("");
+
+    // This model can't think: pi keeps "off", whatever is picked.
+    await pickModel(/plain-1/);
+    await expect(chosen(page)).toHaveText(["second · plain-1", "off"], { timeout: 15_000 });
+    await pickLevel(page, "off", "High");
+    await expect(page.getByTestId("transcript")).toContainText("Thinking set to off");
+    await expect(chosen(page)).toHaveText(["second · plain-1", "off"]);
+    expect(await app.pi()).toBe("second plain-1 off");
+
+    // Typed while pi still takes its two seconds over a sent /model: the next message stays.
+    await message.fill("/model second:second-1");
+    await expect.poll(saved).toBe("/model second:second-1");
+    await page.getByTestId("send").click();
+    await message.fill("My next question");
+    await expect(chosen(page)).toHaveText(["second · second-1", "low"], { timeout: 15_000 });
+    await expect(page.getByTestId("transcript").getByText("Model set to second:second-1")).toHaveCount(2);
+    await expect(message).toHaveValue("My next question");
+    await expect.poll(saved).toBe("My next question");
+    expect(app.requests).toEqual([]);
+    expect(await app.settingsUntouched()).toBe(true);
   } finally {
     await harness.close();
     app.close();

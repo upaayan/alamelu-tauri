@@ -61,6 +61,7 @@ export const desktopIpc = {
   setDefaultModel: "alamelu-pi:set-default-model",
   setDefaultThinkingLevel: "alamelu-pi:set-default-thinking-level",
   setSessionModel: "alamelu-pi:set-session-model",
+  continueWithModel: "alamelu-pi:continue-with-model",
   setModelPresets: "alamelu-pi:set-model-presets",
   setSessionThinkingLevel: "alamelu-pi:set-session-thinking-level",
   loginProvider: "alamelu-pi:login-provider",
@@ -319,6 +320,14 @@ export interface PiDesktopApi {
     provider: string,
     modelId: string,
     /** Set after the model, because pi chooses a level of its own when the model changes. */
+    thinkingLevel?: string,
+  ): Promise<DesktopAppState>;
+  /** After a failed run: switches the model, then sends one message in the same thread. */
+  continueWithModel(
+    workspaceId: string,
+    sessionId: string,
+    provider: string,
+    modelId: string,
     thinkingLevel?: string,
   ): Promise<DesktopAppState>;
   setModelPresets(presets: readonly ModelPreset[]): Promise<DesktopAppState>;

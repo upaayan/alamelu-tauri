@@ -1,4 +1,4 @@
-import type { SessionConfig, SessionUsage } from "@alamelu-pi/session-driver";
+import type { SessionConfig, SessionMessageInput, SessionUsage } from "@alamelu-pi/session-driver";
 import { createEmptyExtensionUiState as createBaseExtensionUiState, type ExtensionUiState } from "@alamelu-pi/session-driver";
 import type { RuntimeCommandRecord } from "@alamelu-pi/session-driver/runtime-types";
 import type {
@@ -8,6 +8,7 @@ import type {
   SessionExtensionUiStateRecord,
   TranscriptMessage,
 } from "../src/desktop-state";
+import type { FailedRun } from "../src/continue-after-failure";
 import type { RunMetrics } from "./app-store-timeline";
 
 export interface MutableSessionExtensionUiState extends ExtensionUiState {
@@ -49,6 +50,12 @@ export class SessionStateMap {
   readonly activeCompactionActivityBySession = new Map<string, string>();
   readonly sessionCommandsBySession = new Map<string, RuntimeCommandRecord[]>();
   readonly sessionUsageBySession = new Map<string, SessionUsage>();
+  /** Threads whose last run failed so that another model could go on; with the message, if pi refused it for lack of a login. */
+  readonly failedRunBySession = new Map<string, FailedRun & { readonly refusedMessage?: SessionMessageInput }>();
+  /** Threads where "Continue with another model" is under way. */
+  readonly continuingSessions = new Set<string>();
+  /** How many models or levels picked by hand a thread is still taking. */
+  readonly changesByHand = new Map<string, number>();
   readonly extensionUiBySession = new Map<string, MutableSessionExtensionUiState>();
   readonly pendingAutoTitleBySession = new Map<string, PendingAutoTitle>();
   readonly loadedTranscriptKeys = new Set<string>();
@@ -85,6 +92,7 @@ export class SessionStateMap {
     this.sessionErrorsBySession.delete(key);
     this.sessionCommandsBySession.delete(key);
     this.sessionUsageBySession.delete(key);
+    this.failedRunBySession.delete(key);
     this.extensionUiBySession.delete(key);
     this.pendingAutoTitleBySession.delete(key);
     pendingAutoTitle?.cancel();

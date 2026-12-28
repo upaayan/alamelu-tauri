@@ -53,8 +53,9 @@ export interface AppStoreInternals {
   initialize(): Promise<void>;
   refreshState(options?: RefreshStateOptions): Promise<DesktopAppState>;
   emit(): DesktopAppState;
-  withError(error: unknown): Promise<DesktopAppState>;
-  withErrorHandling(fn: () => Promise<DesktopAppState>): Promise<DesktopAppState>;
+  /** The error belongs to `sessionRef`, or else to the thread he is looking at. */
+  withError(error: unknown, sessionRef?: SessionRef): Promise<DesktopAppState>;
+  withErrorHandling(fn: () => Promise<DesktopAppState>, sessionRef?: SessionRef): Promise<DesktopAppState>;
   selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
   workspaceRefFromState(workspaceId: string): WorkspaceRef | undefined;
   selectedSessionRef(): SessionRef | undefined;
@@ -77,6 +78,7 @@ export interface AppStoreInternals {
   persistTranscriptCacheForSession(sessionRef: SessionRef): void;
   schedulePersistUiState(): void;
   updateSessionConfig(sessionRef: SessionRef, config: SessionConfig | undefined): void;
+  failedRunsShown(): DesktopAppState["failedRunBySession"];
   setPendingAutoTitle(sessionRef: SessionRef, pending: PendingAutoTitle): void;
   getPendingAutoTitle(sessionRef: SessionRef): PendingAutoTitle | undefined;
   clearPendingAutoTitle(sessionRef: SessionRef): void;

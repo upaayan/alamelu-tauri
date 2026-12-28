@@ -255,6 +255,8 @@ export interface ExtensionCompatibilityIssue {
 export interface RunFailedEvent extends SessionEventBase {
   readonly type: "runFailed";
   readonly error: SessionErrorInfo;
+  /** The message this run was for, when the agent itself said no to it: it is not in the thread. */
+  readonly refusedMessage?: SessionMessageInput;
 }
 
 /** A run the user stopped on purpose. Not a failure: no error state, no failure notification. */
@@ -388,8 +390,9 @@ export interface SessionDriver {
   cancelCurrentRun(sessionRef: SessionRef): Promise<void>;
   /** Current Pi context, already resolved across branches and compactions; absent when unavailable. */
   getSessionContextMessages?(sessionRef: SessionRef): Promise<readonly unknown[] | undefined>;
-  setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void>;
-  setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void>;
+  /** Both resolve to what the thread has now: it may be another level than the one asked for. Without a level, the agent didn't say. */
+  setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<SessionConfig>;
+  setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<SessionConfig>;
   renameSession(sessionRef: SessionRef, title: string): Promise<void>;
   compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void>;
   reloadSession(sessionRef: SessionRef): Promise<void>;

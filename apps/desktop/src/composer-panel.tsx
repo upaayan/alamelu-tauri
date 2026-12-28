@@ -10,6 +10,8 @@ import type {
   ComposerSlashOptionEmptyState,
 } from "./composer-commands";
 import { ComposerSurface } from "./composer-surface";
+import type { FailedRun } from "./continue-after-failure";
+import { ContinueOffer } from "./continue-offer";
 import { ModelOnboardingNoticeBanner } from "./model-onboarding-notice";
 import type { ModelOnboardingState, ModelOnboardingSettingsSection } from "./model-onboarding";
 import type { ModelPreset } from "./model-presets";
@@ -65,6 +67,9 @@ interface ComposerPanelProps {
   readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
+  /** The last run failed for a reason another model could get around. */
+  readonly failedRun?: FailedRun;
+  readonly onContinue: (provider: string, modelId: string, thinkingLevel?: string) => void;
   readonly modelOnboarding: ModelOnboardingState;
   readonly onOpenModelSettings: (section: ModelOnboardingSettingsSection) => void;
   readonly onSubmit: () => void;
@@ -123,6 +128,8 @@ export function ComposerPanel({
   onSetPresets,
   onSetModel,
   onSetThinking,
+  failedRun,
+  onContinue,
   modelOnboarding,
   onOpenModelSettings,
   onSubmit,
@@ -144,6 +151,16 @@ export function ComposerPanel({
   return (
     <footer className="composer">
       <div className="conversation conversation--composer">
+        {failedRun && !isRunning ? (
+          <ContinueOffer
+            failed={failedRun}
+            presets={presets}
+            runtime={runtime}
+            contextTokens={usage?.context?.tokens}
+            disabled={busy}
+            onContinue={onContinue}
+          />
+        ) : null}
         <ComposerSurface
           lastError={lastError}
       lastErrorDetail={lastErrorDetail}

@@ -108,7 +108,7 @@ export class PiRpcDriver implements SessionDriver {
     this.assertWorkspacePathAllowed(workspace.path);
     const client = this.createClient(workspace);
     try {
-      const state = await client.sendCommand({ type: "get_state" }, `get-state-${randomUUID()}`);
+      let state = await client.sendCommand({ type: "get_state" }, `get-state-${randomUUID()}`);
       if (!state.success) throw new Error(state.error ?? "RPC get_state failed");
       const sessionId = sessionIdFromState(state.data);
       if (!sessionId) throw new Error("RPC get_state did not return a Pi session ID");
@@ -121,6 +121,11 @@ export class PiRpcDriver implements SessionDriver {
         const thinkingResponse = await client.sendCommand({ type: "set_thinking_level", level: options.initialThinkingLevel }, `set-thinking-${randomUUID()}`);
         if (!thinkingResponse.success) throw new Error(thinkingResponse.error ?? "RPC set_thinking_level failed");
       }
+      if (options?.initialModel || options?.initialThinkingLevel) {
+        // pi may use another level than the one asked for, or an extension another model; only get_state says so.
+        state = await client.sendCommand({ type: "get_state" }, `chosen-state-${randomUUID()}`);
+        if (!state.success) throw new Error(state.error ?? "RPC get_state failed");
+      }
 
       const ref = { workspaceId: workspace.workspaceId, sessionId };
       const stateConfig = sessionConfigFromState(state.data);
@@ -130,9 +135,8 @@ export class PiRpcDriver implements SessionDriver {
         status: compacting ? "running" : "idle",
         ...(compacting ? { compacting } : {}),
         config: {
-          ...(stateConfig ?? {}),
           ...(options?.initialModel ? { provider: options.initialModel.provider, modelId: options.initialModel.modelId } : {}),
-          ...(options?.initialThinkingLevel ? { thinkingLevel: options.initialThinkingLevel } : {}),
+          ...(stateConfig ?? {}),
         },
       });
       const record: SessionRecord = {
@@ -260,16 +264,18 @@ export class PiRpcDriver implements SessionDriver {
       .sendCommand({ type: "prompt", message: input.text, images: imageAttachments(input) }, `prompt-${runId}`, NO_RPC_DEADLINE)
       .then(
         (response) => {
-          if (!response.success) this.failAcceptedRun(record, runId, response.error ?? "RPC prompt failed");
+          if (!response.success) this.failAcceptedRun(record, runId, response.error ?? "RPC prompt failed", input);
         },
         (error) => this.failAcceptedRun(record, runId, error instanceof Error ? error.message : String(error)),
       );
   }
 
-  /** Fails a run only while it is still the active one; a run ended by events is left alone. */
-  private failAcceptedRun(record: SessionRecord, runId: string, message: string): void {
+  /** Fails a run only while it is still the active one; a run ended by events is left alone. `refused` is what pi said no to. */
+  private failAcceptedRun(record: SessionRecord, runId: string, message: string, refused?: SessionMessageInput): void {
     if (record.snapshot.runningRunId !== runId) return;
-    this.failRun(record, runId, message);
+    // Pi's no arriving in the middle of his own Stop is that stop, not a failure.
+    if (record.cancellingRunId === runId) return this.endRun(record, runId, { cancelled: true });
+    this.endRun(record, runId, { message, ...(refused ? { refused } : {}) });
   }
 
   /** Registers the entry before Pi's insertion event can arrive, then hands it to Pi's queue. */
@@ -411,27 +417,36 @@ export class PiRpcDriver implements SessionDriver {
     }
   }
 
-  async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
+  async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<SessionConfig> {
     const record = this.requireSession(sessionRef);
     return this.enqueueIdleOperation(record, async () => {
       const current = await this.prepareIdleClientForMutation(record);
       const response = await current.client.sendCommand({ type: "set_model", provider: selection.provider, modelId: selection.modelId }, `set-model-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC set_model failed");
-      current.snapshot = { ...current.snapshot, config: { ...withoutUnavailableMark(current.snapshot.config), provider: selection.provider, modelId: selection.modelId }, updatedAt: this.now() };
-      this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), snapshot: current.snapshot });
+      return this.takeUpChange(current, { ...withoutUnavailableMark(current.snapshot.config), provider: selection.provider, modelId: selection.modelId });
     });
   }
 
-  async setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void> {
+  async setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<SessionConfig> {
     const record = this.requireSession(sessionRef);
     return this.enqueueIdleOperation(record, async () => {
       const current = await this.prepareIdleClientForMutation(record);
       assertModelAvailable(current);
       const response = await current.client.sendCommand({ type: "set_thinking_level", level: thinkingLevel }, `set-thinking-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC set_thinking_level failed");
-      current.snapshot = { ...current.snapshot, config: { ...current.snapshot.config, thinkingLevel }, updatedAt: this.now() };
-      this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), snapshot: current.snapshot });
+      return this.takeUpChange(current, current.snapshot.config ?? {});
     });
+  }
+
+  /**
+   * After pi took a model or level: what pi has now. It may be another level than the one asked for, or an extension may have
+   * picked another model, and only get_state says so. Without that answer the change stands, with no level.
+   */
+  private async takeUpChange(record: SessionRecord, { thinkingLevel: _before, ...config }: SessionConfig): Promise<SessionConfig> {
+    const state = await record.client.sendCommand({ type: "get_state" }, `changed-state-${randomUUID()}`).catch(() => undefined);
+    const now: SessionConfig = { ...config, ...(state?.success ? sessionConfigFromState(state.data) : {}) };
+    this.updateConfig(record, now);
+    return now;
   }
 
   async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
@@ -1027,7 +1042,7 @@ export class PiRpcDriver implements SessionDriver {
    * Terminates a run. `cancelled` runs are the user's own stop: same teardown, but
    * reported as `runCancelled` so the UI never paints them as an error.
    */
-  private endRun(record: SessionRecord, runId: string, outcome: { message: string } | { cancelled: true }): void {
+  private endRun(record: SessionRecord, runId: string, outcome: { message: string; refused?: SessionMessageInput } | { cancelled: true }): void {
     // Stale events after a terminated run are ignored, but accepted manual work (marker, or a
     // compact still awaiting its acknowledgement) is live and must end.
     if (record.suppressRunEvents && !record.snapshot.runningRunId && !record.manualOperation && !record.releaseManualWait) return;
@@ -1047,7 +1062,14 @@ export class PiRpcDriver implements SessionDriver {
       record.ref,
       "cancelled" in outcome
         ? { type: "runCancelled", sessionRef: record.ref, timestamp: this.now(), runId }
-        : { type: "runFailed", sessionRef: record.ref, timestamp: this.now(), runId, error: { message: outcome.message } },
+        : {
+            type: "runFailed",
+            sessionRef: record.ref,
+            timestamp: this.now(),
+            runId,
+            error: { message: outcome.message },
+            ...(outcome.refused ? { refusedMessage: outcome.refused } : {}),
+          },
     );
   }
 

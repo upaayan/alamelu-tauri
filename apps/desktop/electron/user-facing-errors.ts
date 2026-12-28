@@ -29,6 +29,12 @@ const RULES: readonly Rule[] = [
     headline: () => "This thread is too long for the selected model. Pick a larger-context model or start a new thread.",
   },
   {
+    // No answer to the renewal: that says nothing about the login itself.
+    match: /OAuth refresh failed for ([\w-]+): fetch failed/i,
+    headline: (m) => `The renewal of your ${m[1]} login got no answer. Check the internet connection and try again.`,
+    mayHoldLogin: true,
+  },
+  {
     match: /OAuth refresh failed for ([\w-]+)/i,
     headline: (m) => `Your ${m[1]} login has expired. Reconnect it in Settings → Providers to use its models.`,
     mayHoldLogin: true,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sessionKey } from "@alamelu-pi/session-driver";
-import type { SessionConfig, SessionQueuedMessage, SessionRef } from "@alamelu-pi/session-driver";
+import type { SessionConfig, SessionMessageInput, SessionQueuedMessage, SessionRef } from "@alamelu-pi/session-driver";
+import CONTINUE_SETTINGS from "../src/continue-after-failure.json";
 import type { ComposerAttachment, DesktopAppState, QueuedComposerMessage, WorkspaceSessionTarget } from "../src/desktop-state";
 import { toSessionRef } from "./app-store-utils";
 import {
@@ -368,7 +369,7 @@ export async function submitComposer(
       if (editingState) {
         await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
       } else {
-        await store.driver.sendUserMessage(sessionRef, {
+        await sendAndEndOffer(store, sessionRef, {
           id: nextMessage.id,
           text,
           attachments: toSessionAttachments(attachments),
@@ -428,33 +429,65 @@ export async function setSessionModel(
   const sessionRef = toSessionRef(target);
   const key = sessionKey(sessionRef);
 
-  return store.withErrorHandling(async () => {
+  return store.withErrorHandling(() => changeByHand(store, key, async () => {
     // Model controls can be used before the selected thread has been opened by
     // the RPC driver. Hydrate/open it first so the mutation is not sent to a
     // missing RPC session.
     await store.ensureSessionReady(sessionRef);
 
-    const decision = await preflightModelSwitch(store, sessionRef, provider, modelId);
-    if (decision.verdict === "block") {
-      return store.withError(new Error(decision.reason ?? "This model can't be used for this thread."));
-    }
+    const { label, decision } = await switchModel(store, sessionRef, provider, modelId, thinkingLevel);
+    // The window knows what is in the message box now, and clears a typed /model itself.
+    const next = finishComposerCommand(store, sessionRef, key, label, true);
+    // The switch is allowed, but the user still needs to know what might bite.
+    return decision.verdict === "warn" && decision.reason ? store.withError(new Error(decision.reason)) : next;
+  }));
+}
 
-    await store.driver.setSessionModel(sessionRef, { provider, modelId });
-    syncSessionConfig(store, key, { provider, modelId, modelUnavailable: false });
-    if (thinkingLevel) {
-      await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel);
-      syncSessionConfig(store, key, { thinkingLevel });
+/**
+ * His click on "Continue with another model": the switch, then one message. Nothing is sent unless the model, and a preset's level
+ * with it, are really set. What waits in the message box stays there.
+ */
+export async function continueWithModel(
+  store: AppStoreInternals,
+  target: WorkspaceSessionTarget,
+  provider: string,
+  modelId: string,
+  thinkingLevel?: string,
+): Promise<DesktopAppState> {
+  await store.initialize();
+  const sessionRef = toSessionRef(target);
+  const key = sessionKey(sessionRef);
+  const failed = store.sessionState.failedRunBySession.get(key);
+  // A second click while the first one is under way must not send a second time.
+  if (!failed || store.sessionState.continuingSessions.has(key)) {
+    return store.emit();
+  }
+  if (store.sessionState.changesByHand.has(key)) {
+    return store.withError(new Error("pi is still taking your last pick in this thread. Nothing was sent. Try again in a moment."), sessionRef);
+  }
+  store.sessionState.continuingSessions.add(key);
+  return store.withErrorHandling(async () => {
+    try {
+      await store.ensureSessionReady(sessionRef);
+      const { label, config } = await switchModel(store, sessionRef, provider, modelId, thinkingLevel);
+      if (config.provider !== provider || config.modelId !== modelId || (thinkingLevel && config.thinkingLevel !== thinkingLevel)) {
+        throw new Error(`pi now uses ${config.provider}:${config.modelId}, thinking ${config.thinkingLevel}, not what you picked. Nothing was sent.`);
+      }
+      // A message sent meanwhile has ended the offer.
+      if (store.sessionState.failedRunBySession.get(key) !== failed) return store.refreshState({ markSelectedSessionViewed: false });
+      appendLocalActivity(store, sessionRef, label);
+      store.sessionState.sessionErrorsBySession.delete(key);
+      if (failed.refusedMessage) {
+        // As pi had it. It is still on the screen as his last message.
+        await sendAndEndOffer(store, sessionRef, failed.refusedMessage);
+      } else {
+        await sendMessageToSession(store, sessionRef, CONTINUE_SETTINGS.message, [], { keepComposer: true });
+      }
+    } finally {
+      store.sessionState.continuingSessions.delete(key);
     }
-    const label = `Model set to ${provider}:${modelId}${thinkingLevel ? `, thinking ${thinkingLevel}` : ""}`;
-    // A typed /model is used up by the pick; a message already written for this thread is not.
-    const keepDraft = !/^\s*\/model(\s|$)/.test(store.sessionState.composerDraftsBySession.get(key) ?? "");
-    if (decision.verdict === "warn" && decision.reason) {
-      // The switch is allowed, but the user still needs to know what might bite.
-      finishComposerCommand(store, sessionRef, key, label, keepDraft);
-      return store.withError(new Error(decision.reason));
-    }
-    return finishComposerCommand(store, sessionRef, key, label, keepDraft);
-  });
+    return store.refreshState({ markSelectedSessionViewed: false });
+  }, sessionRef);
 }
 
 export async function setSessionThinkingLevel(
@@ -464,12 +497,11 @@ export async function setSessionThinkingLevel(
 ): Promise<DesktopAppState> {
   await store.initialize();
   const key = sessionKey(sessionRef);
-  return store.withErrorHandling(async () => {
+  return store.withErrorHandling(() => changeByHand(store, key, async () => {
     await store.ensureSessionReady(sessionRef);
-    await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel);
-    syncSessionConfig(store, key, { thinkingLevel });
-    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${thinkingLevel}`);
-  });
+    const config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel));
+    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`, true);
+  }));
 }
 
 export async function cancelCurrentRun(store: AppStoreInternals): Promise<DesktopAppState> {
@@ -494,6 +526,70 @@ export async function cancelCurrentRun(store: AppStoreInternals): Promise<Deskto
 }
 
 /* ── Internal helpers ───────────────────────────────────── */
+
+/** The switch itself: the check, the model, then the level if one is given. Throws when it is refused; else gives what pi has now. */
+async function switchModel(
+  store: AppStoreInternals,
+  sessionRef: SessionRef,
+  provider: string,
+  modelId: string,
+  thinkingLevel: string | undefined,
+): Promise<{ readonly config: SessionConfig; readonly label: string; readonly decision: PreflightDecision }> {
+  const decision = await preflightModelSwitch(store, sessionRef, provider, modelId);
+  if (decision.verdict === "block") {
+    throw new Error(decision.reason ?? "This model can't be used for this thread.");
+  }
+  const switched = await store.driver.setSessionModel(sessionRef, { provider, modelId });
+  const key = sessionKey(sessionRef);
+  // A model picked by hand ends the offer, also if its level then fails; a click on the offer itself ends it only with the message.
+  if (!store.sessionState.continuingSessions.has(key)) store.sessionState.failedRunBySession.delete(key);
+  let config = takeUpConfig(store, sessionRef, switched);
+  if (thinkingLevel) {
+    config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel));
+  }
+  return { config, decision, label: `Model set to ${config.provider}:${config.modelId}${thinkingLevel ? `, thinking ${config.thinkingLevel}` : ""}` };
+}
+
+/** What pi has after a change, for the window too. */
+function takeUpConfig(store: AppStoreInternals, sessionRef: SessionRef, config: SessionConfig): SessionConfig {
+  store.updateSessionConfig(sessionRef, config);
+  if (!config.thinkingLevel) {
+    throw new Error("pi took the change, but did not say which thinking level it uses now. Reopen the thread to see it.");
+  }
+  return config;
+}
+
+/**
+ * A model or level picked by hand. In one thread it and a click on the offer keep each other out until they are done, or the message
+ * could go to a model he didn't choose for it.
+ */
+async function changeByHand<T>(store: AppStoreInternals, key: string, change: () => Promise<T>): Promise<T> {
+  const { changesByHand, continuingSessions } = store.sessionState;
+  if (continuingSessions.has(key)) {
+    throw new Error("This thread is just going on with another model. Pick again when the message is out.");
+  }
+  changesByHand.set(key, (changesByHand.get(key) ?? 0) + 1);
+  try {
+    return await change();
+  } finally {
+    const left = changesByHand.get(key)! - 1;
+    if (left) changesByHand.set(key, left);
+    else changesByHand.delete(key);
+  }
+}
+
+/** Whatever is sent ends the offer to continue with another model; a message that never left brings it back. */
+async function sendAndEndOffer(store: AppStoreInternals, sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
+  const key = sessionKey(sessionRef);
+  const failed = store.sessionState.failedRunBySession.get(key);
+  store.sessionState.failedRunBySession.delete(key);
+  try {
+    await store.driver.sendUserMessage(sessionRef, input);
+  } catch (error) {
+    if (failed) store.sessionState.failedRunBySession.set(key, failed);
+    throw error;
+  }
+}
 
 /**
  * Checks a model switch against the thread before sending it, so a switch that
@@ -530,6 +626,8 @@ export async function sendMessageToSession(
   attachments: readonly ComposerAttachment[],
   options: {
     readonly rollbackOptimisticMessageOnError?: boolean;
+    /** The message isn't from the message box, so what waits there stays. */
+    readonly keepComposer?: boolean;
   } = {},
 ): Promise<void> {
   const key = sessionKey(sessionRef);
@@ -550,11 +648,13 @@ export async function sendMessageToSession(
   store.persistTranscriptCacheForSession(sessionRef);
   clearActiveAssistantMessage(store.sessionState.activeAssistantMessageBySession, sessionRef);
   store.sessionState.sessionErrorsBySession.delete(key);
-  store.sessionState.composerDraftsBySession.delete(key);
-  store.sessionState.composerAttachmentsBySession.delete(key);
-  await store.persistComposerAttachments(key, []);
+  if (!options.keepComposer) {
+    store.sessionState.composerDraftsBySession.delete(key);
+    store.sessionState.composerAttachmentsBySession.delete(key);
+    await store.persistComposerAttachments(key, []);
+  }
   try {
-    await store.driver.sendUserMessage(sessionRef, {
+    await sendAndEndOffer(store, sessionRef, {
       text,
       attachments: toSessionAttachments(attachments),
     });
@@ -609,14 +709,17 @@ function removeOptimisticQueuedUserMessage(
   store.persistTranscriptCacheForSession(sessionRef);
 }
 
-/** Eagerly merge config fields so finishComposerCommand sees them before the async sessionUpdated event arrives. */
 function sameSession(left: SessionRef | undefined, right: SessionRef): boolean {
   return left?.workspaceId === right.workspaceId && left.sessionId === right.sessionId;
 }
 
-function syncSessionConfig(store: AppStoreInternals, key: string, patch: Partial<SessionConfig>): void {
-  const current = store.sessionState.sessionConfigBySession.get(key) ?? {};
-  store.sessionState.sessionConfigBySession.set(key, { ...current, ...patch });
+/** Sending /model or /thinking has emptied the box. Its saved copy goes too; what he has typed since then stays. */
+function dropSavedCommand(store: AppStoreInternals, sessionRef: SessionRef, commandText: string): void {
+  const drafts = store.sessionState.composerDraftsBySession;
+  const key = sessionKey(sessionRef);
+  if (drafts.get(key)?.trim() !== commandText) return;
+  drafts.delete(key);
+  if (sameSession(store.selectedSessionRef(), sessionRef)) store.state = { ...store.state, composerDraft: "" };
 }
 
 async function runComposerCommand(
@@ -636,18 +739,21 @@ async function runComposerCommand(
   const key = sessionKey(sessionRef);
 
   if (parsed.type === "model") {
-    await store.driver.setSessionModel(sessionRef, {
-      provider: parsed.provider,
-      modelId: parsed.modelId,
+    return changeByHand(store, key, async () => {
+      const switched = await store.driver.setSessionModel(sessionRef, { provider: parsed.provider, modelId: parsed.modelId });
+      store.sessionState.failedRunBySession.delete(key);
+      const config = takeUpConfig(store, sessionRef, switched);
+      dropSavedCommand(store, sessionRef, commandText);
+      return finishComposerCommand(store, sessionRef, key, `Model set to ${config.provider}:${config.modelId}`, true);
     });
-    syncSessionConfig(store, key, { provider: parsed.provider, modelId: parsed.modelId, modelUnavailable: false });
-    return finishComposerCommand(store, sessionRef, key, `Model set to ${parsed.provider}:${parsed.modelId}`);
   }
 
   if (parsed.type === "thinking") {
-    await store.driver.setSessionThinkingLevel(sessionRef, parsed.thinkingLevel);
-    syncSessionConfig(store, key, { thinkingLevel: parsed.thinkingLevel });
-    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${parsed.thinkingLevel}`);
+    return changeByHand(store, key, async () => {
+      const config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, parsed.thinkingLevel));
+      dropSavedCommand(store, sessionRef, commandText);
+      return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`, true);
+    });
   }
 
   if (parsed.type === "status") {
@@ -741,6 +847,7 @@ function finishComposerCommand(
           composerDraftSyncSource: "command" as const,
           composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
         }),
+    failedRunBySession: store.failedRunsShown(),
     lastError: undefined,
     revision: store.state.revision + 1,
   };

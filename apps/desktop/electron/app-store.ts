@@ -56,6 +56,8 @@ import {
   appendAssistantDelta,
   clearActiveAssistantMessage,
 } from "./app-store-timeline";
+import { failureReason, refusedForLogin } from "../src/continue-after-failure";
+import CONTINUE_SETTINGS from "../src/continue-after-failure.json";
 import { applySessionEventState, updateSessionRecord } from "./app-store-session-state";
 import type { AppStoreInternals, RefreshStateOptions } from "./app-store-internals";
 import {
@@ -585,6 +587,15 @@ export class DesktopAppStore implements AppStoreInternals {
     thinkingLevel?: string,
   ): Promise<DesktopAppState> {
     return composer.setSessionModel(this, target, provider, modelId, thinkingLevel);
+  }
+
+  async continueWithModel(
+    target: WorkspaceSessionTarget,
+    provider: string,
+    modelId: string,
+    thinkingLevel?: string,
+  ): Promise<DesktopAppState> {
+    return composer.continueWithModel(this, target, provider, modelId, thinkingLevel);
   }
 
   async setModelPresets(presets: readonly ModelPreset[]): Promise<DesktopAppState> {
@@ -1117,6 +1128,7 @@ export class DesktopAppStore implements AppStoreInternals {
         runtimeByWorkspace,
         sessionCommandsBySession: mapToRecord(this.sessionState.sessionCommandsBySession),
         sessionUsageBySession: mapToRecord(this.sessionState.sessionUsageBySession),
+        failedRunBySession: this.failedRunsShown(),
         sessionExtensionUiBySession: this.serializeSessionExtensionUiState(),
         extensionCommandCompatibilityByWorkspace: serializeCompatibilityByWorkspace(this.extensionCommandCompatibilityByWorkspace),
         lastViewedAtBySession: mapToRecord(this.sessionState.lastViewedAtBySession),
@@ -1616,8 +1628,10 @@ export class DesktopAppStore implements AppStoreInternals {
 
     if (event.type === "runFailed") {
       this.sessionState.sessionErrorsBySession.set(key, describeError(event.error.message).headline);
+      this.rememberFailedRun(event);
     } else if (event.type === "runCompleted" || event.type === "runCancelled" || event.type === "sessionClosed") {
       this.sessionState.sessionErrorsBySession.delete(key);
+      this.sessionState.failedRunBySession.delete(key);
     }
 
     applyTimelineEvent(this.sessionState.transcriptCache, event, {
@@ -1841,6 +1855,7 @@ export class DesktopAppStore implements AppStoreInternals {
         key,
         this.sessionState.sessionUsageBySession.get(key),
       ),
+      failedRunBySession: this.failedRunsShown(),
       ...(runtime
         ? {
             runtimeByWorkspace: {
@@ -2164,32 +2179,31 @@ export class DesktopAppStore implements AppStoreInternals {
     }
   }
 
-  async withError(error: unknown): Promise<DesktopAppState> {
+  async withError(error: unknown, sessionRef = this.selectedSessionRef()): Promise<DesktopAppState> {
     const raw = error instanceof Error ? error.message : String(error);
     const described = describeError(raw);
     const message = described.headline;
     if (process.env.ALPI_BOOT_LOG === "1") {
       console.error("[alpi-boot] withError", error instanceof Error ? error.stack ?? error.message : String(error));
     }
-    const sessionRef = this.selectedSessionRef();
     if (sessionRef) {
       this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), message);
     }
     this.state = {
       ...this.state,
-      lastError: message,
-      ...(described.detail ? { lastErrorDetail: described.detail } : { lastErrorDetail: undefined }),
+      failedRunBySession: this.failedRunsShown(),
+      ...(!sessionRef || this.isSelectedSession(sessionRef) ? { lastError: message, lastErrorDetail: described.detail } : {}),
       revision: this.state.revision + 1,
     };
     await this.persistUiState();
     return this.emit();
   }
 
-  async withErrorHandling(fn: () => Promise<DesktopAppState>): Promise<DesktopAppState> {
+  async withErrorHandling(fn: () => Promise<DesktopAppState>, sessionRef?: SessionRef): Promise<DesktopAppState> {
     try {
       return await fn();
     } catch (error) {
-      return this.withError(error);
+      return this.withError(error, sessionRef);
     }
   }
 
@@ -2481,6 +2495,26 @@ export class DesktopAppStore implements AppStoreInternals {
     }
 
     return this.sessionState.sessionErrorsBySession.get(key);
+  }
+
+  /** Keeps why the last run failed, if another model could go on. A message pi refused counts only when it surely had no login. */
+  private rememberFailedRun(event: Extract<SessionDriverEvent, { type: "runFailed" }>): void {
+    const key = sessionKey(event.sessionRef);
+    const { error, refusedMessage } = event;
+    const { provider, modelId } = this.sessionState.sessionConfigBySession.get(key) ?? {};
+    const reason = failureReason(error.message, CONTINUE_SETTINGS);
+    if (reason && provider && modelId && (!refusedMessage || refusedForLogin(error.message, CONTINUE_SETTINGS))) {
+      this.sessionState.failedRunBySession.set(key, { reason, provider, modelId, ...(refusedMessage ? { refusedMessage } : {}) });
+    } else {
+      this.sessionState.failedRunBySession.delete(key);
+    }
+  }
+
+  /** Without the refused messages: they may hold pictures, and the window has no use for them. */
+  failedRunsShown(): DesktopAppState["failedRunBySession"] {
+    return Object.fromEntries(
+      [...this.sessionState.failedRunBySession].map(([key, { reason, provider, modelId }]) => [key, { reason, provider, modelId }]),
+    );
   }
 
   updateSessionConfig(sessionRef: SessionRef, config: SessionConfig | undefined): void {

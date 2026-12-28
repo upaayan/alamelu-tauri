@@ -297,6 +297,11 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
     fillComposerFromSlash(command.template, { suppressMenu: true });
   };
 
+  /** The pick emptied the box. If it was refused, the command comes back, in the same thread and only into an empty box. */
+  const restoreRefusedCommand = ({ lastError, selectedSessionId }: DesktopAppState) => {
+    if (lastError && selectedSessionId === selectedSession?.id) setComposerDraft((current) => current || composerDraft);
+  };
+
   const applySlashOptionSelection = (option: ComposerSlashOption) => {
     if (!activeSlashOptionCommand) {
       return;
@@ -325,9 +330,7 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       }
       void updateSnapshot(api, setSnapshot, () =>
         api.setSessionModel(selectedWorkspace.id, selectedSession.id, providerId, option.value),
-      ).then((state) => {
-        setComposerDraft(state.composerDraft);
-      });
+      ).then(restoreRefusedCommand);
       return;
     }
 
@@ -347,9 +350,7 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
           selectedSession.id,
           option.value as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
         ),
-      ).then((state) => {
-        setComposerDraft(state.composerDraft);
-      });
+      ).then(restoreRefusedCommand);
       return;
     }
 

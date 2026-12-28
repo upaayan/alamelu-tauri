@@ -235,3 +235,97 @@ describe("login changes with threads open", { concurrency: 3, skip: piBin ? fals
     assert.deepEqual(app.requests.map((request) => request.key), ["two-key", "outside-key"]);
   });
 });
+
+describe("the thinking level pi has", { concurrency: 3, skip: piBin ? false : "pi is not installed here" }, () => {
+  /** What a second pi says about the same thread. */
+  const askPi = async (app, ref) => {
+    const client = spawnPiRpcClient({
+      piBin, cwd: app.dirs.workspace, agentDir: app.dirs.agent, sessionDir: app.dirs.sessions, sessionId: ref.sessionId, noExtensions: true,
+      env: { PATH: process.env.PATH, HOME: app.dirs.home },
+    });
+    const { data } = await client.sendCommand({ type: "get_state" }, "ask");
+    await client.close();
+    return { provider: data.model.provider, modelId: data.model.id, thinkingLevel: data.thinkingLevel };
+  };
+
+  test("a new thread, another model and a level the model doesn't have show what pi uses, and pi's settings stay", async (t) => {
+    const app = await setUp(t, { auth: { one: "one-key", two: "two-key" } });
+    const settingsFile = path.join(app.dirs.agent, "settings.json");
+    const before = JSON.stringify({ defaultProvider: "one", defaultModel: "one-small", defaultThinkingLevel: "medium" });
+    fs.writeFileSync(settingsFile, before);
+    // These models have no "xhigh": pi takes "high".
+    const thread = await app.create({ initialModel: { provider: "one", modelId: "one-large" }, initialThinkingLevel: "xhigh" });
+    assert.deepEqual(thread.snapshot.config, { provider: "one", modelId: "one-large", thinkingLevel: "high" });
+    await thread.send("hello");
+    assert.deepEqual(thread.snapshot.config, await askPi(app, thread.ref));
+
+    const low = await app.driver.setSessionThinkingLevel(thread.ref, "low");
+    assert.equal(low.thinkingLevel, "low");
+    const switched = await app.driver.setSessionModel(thread.ref, { provider: "two", modelId: "two-small" });
+    assert.equal(switched.thinkingLevel, "medium", "pi goes back to its default level when the model changes");
+    assert.deepEqual(switched, thread.snapshot.config);
+    assert.deepEqual(switched, await askPi(app, thread.ref));
+
+    await app.driver.setSessionThinkingLevel(thread.ref, "low");
+    const unknown = await app.driver.setSessionThinkingLevel(thread.ref, "xhigh");
+    assert.deepEqual(unknown, { provider: "two", modelId: "two-small", thinkingLevel: "high" });
+    assert.deepEqual(unknown, thread.snapshot.config);
+    assert.deepEqual(unknown, await askPi(app, thread.ref));
+    assert.equal(fs.readFileSync(settingsFile, "utf8"), before);
+  });
+});
+
+test("a level pi doesn't tell is not guessed: the new model stays, without a level", async () => {
+  let tells = true;
+  const client = {
+    onEvent: () => () => undefined,
+    close: () => undefined,
+    sendCommand: async (command) => ({
+      success: command.type !== "get_state" || tells,
+      data: { sessionId: "level-not-told", model: { provider: "one", id: "one-small" }, thinkingLevel: "low" },
+    }),
+  };
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-level-")));
+  const driver = createPiRpcDriver({
+    piBin: "/usr/local/bin/pi", agentDir: dir, sessionDir: path.join(dir, "sessions"), userDataDir: dir, labWorkspace: dir,
+    allowRealPiState: true, allowProductionUserData: true, allowRealWorkspace: true, rpcClientFactory: () => client,
+  });
+  const { ref } = await driver.createSession({ workspaceId: dir, path: dir });
+  let config;
+  driver.subscribe(ref, (event) => (config = event.snapshot?.config ?? config));
+  tells = false;
+  assert.deepEqual(await driver.setSessionModel(ref, { provider: "two", modelId: "two-small" }), { provider: "two", modelId: "two-small" });
+  assert.deepEqual(config, { provider: "two", modelId: "two-small" });
+  // And what it does tell counts, whatever was asked for.
+  tells = true;
+  assert.deepEqual(await driver.setSessionModel(ref, { provider: "two", modelId: "two-small" }), { provider: "one", modelId: "one-small", thinkingLevel: "low" });
+  fs.rmSync(dir, { recursive: true });
+});
+
+test("a message pi refuses while he is stopping it ends as his stop, not as a failure", async () => {
+  let refuse;
+  const client = {
+    onEvent: () => () => undefined,
+    close: () => undefined,
+    sendCommand: async (command) => {
+      if (command.type === "prompt") return new Promise((resolve) => (refuse = () => resolve({ success: false, error: "No API key found for one." })));
+      if (command.type === "abort") {
+        refuse();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return { success: true, data: { sessionId: "refused-while-stopping" } };
+    },
+  };
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-stop-")));
+  const driver = createPiRpcDriver({
+    piBin: "/usr/local/bin/pi", agentDir: dir, sessionDir: path.join(dir, "sessions"), userDataDir: dir, labWorkspace: dir,
+    allowRealPiState: true, allowProductionUserData: true, allowRealWorkspace: true, rpcClientFactory: () => client,
+  });
+  const { ref } = await driver.createSession({ workspaceId: dir, path: dir });
+  const ends = [];
+  driver.subscribe(ref, ({ type }) => /^run(Failed|Cancelled|Completed)$/.test(type) && ends.push(type));
+  await driver.sendUserMessage(ref, { text: "Hello" });
+  await driver.cancelCurrentRun(ref);
+  assert.deepEqual(ends, ["runCancelled"]);
+  fs.rmSync(dir, { recursive: true });
+});

@@ -165,6 +165,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel) as Promise<DesktopAppState>,
   setSessionModel: (workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
     ipcRenderer.invoke(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId, thinkingLevel) as Promise<DesktopAppState>,
+  continueWithModel: (workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
+    ipcRenderer.invoke(desktopIpc.continueWithModel, workspaceId, sessionId, provider, modelId, thinkingLevel) as Promise<DesktopAppState>,
   setModelPresets: (presets: readonly ModelPreset[]) =>
     ipcRenderer.invoke(desktopIpc.setModelPresets, presets) as Promise<DesktopAppState>,
   setSessionThinkingLevel: (workspaceId: string, sessionId: string, thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) =>

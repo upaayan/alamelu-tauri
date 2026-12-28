@@ -1,3 +1,4 @@
+import type { FailedRun } from "./continue-after-failure";
 import type { ModelPreset } from "./model-presets";
 import type { HostUiRequest, SessionConfig, SessionUsage } from "@alamelu-pi/session-driver";
 import type { ModelSettingsSnapshot, RuntimeCommandRecord, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
@@ -173,6 +174,8 @@ export interface DesktopAppState {
   readonly sessionCommandsBySession: Readonly<Record<string, readonly RuntimeCommandRecord[]>>;
   /** What each open thread used so far. Read from pi, never stored. */
   readonly sessionUsageBySession: Readonly<Record<string, SessionUsage>>;
+  /** Threads whose last run failed for a reason another model could get around. Never stored. */
+  readonly failedRunBySession: Readonly<Record<string, FailedRun>>;
   readonly sessionExtensionUiBySession: Readonly<Record<string, SessionExtensionUiStateRecord>>;
   readonly extensionCommandCompatibilityByWorkspace: Readonly<Record<string, readonly ExtensionCommandCompatibilityRecord[]>>;
   readonly notificationPreferences: NotificationPreferences;
@@ -226,6 +229,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     runtimeByWorkspace: {},
     sessionCommandsBySession: {},
     sessionUsageBySession: {},
+    failedRunBySession: {},
     sessionExtensionUiBySession: {},
     extensionCommandCompatibilityByWorkspace: {},
     notificationPreferences: {

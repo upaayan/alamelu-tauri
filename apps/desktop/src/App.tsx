@@ -539,7 +539,9 @@ export default function App() {
     selectedSession?.config?.modelId ??
     (selectedDefaultEnabled ? selectedModelRuntime?.settings.defaultModelId : undefined);
   const resolvedSessionThinkingLevel =
-    selectedSession?.config?.thinkingLevel ?? selectedModelRuntime?.settings.defaultThinkingLevel;
+    // A thread with a model but no level: pi didn't say it, so the default would be a guess.
+    selectedSession?.config?.thinkingLevel ??
+    (selectedSession?.config?.modelId ? undefined : selectedModelRuntime?.settings.defaultThinkingLevel);
   const resolvedNewThreadProvider = newThreadProvider ?? (newThreadDefaultEnabled ? newThreadRuntime?.settings.defaultProvider : undefined);
   const resolvedNewThreadModelId = newThreadModelId ?? (newThreadDefaultEnabled ? newThreadRuntime?.settings.defaultModelId : undefined);
   const resolvedNewThreadThinkingLevel = newThreadThinkingLevel ?? newThreadRuntime?.settings.defaultThinkingLevel;
@@ -1654,14 +1656,17 @@ export default function App() {
     }
 
     const previousDraft = composerDraft;
+    const command = parseComposerCommand(previousDraft)?.type;
     setComposerDraft("");
     // A host command such as /status keeps the attachments (finishComposerCommand), so only a message hides them.
-    setAttachmentsClearedOnSubmit(parseComposerCommand(previousDraft) === undefined);
+    setAttachmentsClearedOnSubmit(command === undefined);
     void (async () => {
       const nextState = await updateSnapshot(api, setSnapshot, () =>
         api.submitComposer(previousDraft, selectedSession.status === "running" ? { deliverAs: options.deliverAs ?? "followUp" } : undefined),
       );
-      setComposerDraft(nextState.composerDraft);
+      // pi may take seconds over a model or level. What he has typed since then stays; a refused command comes back into an empty box.
+      if (command === "model" || command === "thinking") setComposerDraft((current) => current || (nextState.lastError ? nextState.composerDraft : ""));
+      else setComposerDraft(nextState.composerDraft);
       setAttachmentsClearedOnSubmit(false);
     })().catch(() => {
       setComposerDraft(previousDraft);
@@ -1836,19 +1841,37 @@ export default function App() {
     }
   }
 
-  /** With a level it is a preset: the thread sends nothing until both are set. */
-  const handleSetSessionModel = (provider: string, modelId: string, presetLevel?: string) => {
+  const switchSessionModel = (
+    call: "setSessionModel" | "continueWithModel",
+    [provider, modelId, level]: readonly [provider: string, modelId: string, level?: string],
+    holdsMessages: boolean,
+  ) => {
     if (!selectedWorkspace || !selectedSession) {
       return;
     }
     setSwitchingModel(true);
-    setApplyingPresetTo(presetLevel ? selectedSessionKey : "");
-    void updateSnapshot(api, setSnapshot, () =>
-      api.setSessionModel(selectedWorkspace.id, selectedSession.id, provider, modelId, presetLevel),
-    ).finally(() => {
+    setApplyingPresetTo(holdsMessages ? selectedSessionKey : "");
+    return updateSnapshot(api, setSnapshot, () => api[call](selectedWorkspace.id, selectedSession.id, provider, modelId, level)).finally(() => {
       setSwitchingModel(false);
       setApplyingPresetTo("");
     });
+  };
+
+  /** A /model or /thinking in the box at the pick is used up by it, if the pick worked and he has left the thread and the box as they were. */
+  const useUpTypedCommand = (command: "model" | "thinking") => {
+    const typed = new RegExp(`^\\s*/${command}(\\s|$)`).test(composerDraft) ? composerDraft : undefined;
+    return ({ lastError, selectedSessionId }: DesktopAppState) => {
+      if (typed && !lastError && selectedSessionId === selectedSession?.id) setComposerDraft((current) => (current === typed ? "" : current));
+    };
+  };
+
+  /** With a level it is a preset: the thread sends nothing until both are set. */
+  const handleSetSessionModel = (provider: string, modelId: string, presetLevel?: string) => {
+    void switchSessionModel("setSessionModel", [provider, modelId, presetLevel], Boolean(presetLevel))?.then(useUpTypedCommand("model"));
+  };
+
+  const handleContinueWithModel = (provider: string, modelId: string, presetLevel?: string) => {
+    void switchSessionModel("continueWithModel", [provider, modelId, presetLevel], true);
   };
 
   const handleSetModelPresets = (presets: readonly ModelPreset[]) => {
@@ -1867,7 +1890,7 @@ export default function App() {
         selectedSession.id,
         level as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
       ),
-    );
+    ).then(useUpTypedCommand("thinking"));
   };
 
   const handleSetDefaultModel = (provider: string, modelId: string) => {
@@ -2636,6 +2659,8 @@ export default function App() {
               onApplyPreset={(preset) => handleSetSessionModel(preset.provider, preset.modelId, preset.thinkingLevel)}
               onSetPresets={handleSetModelPresets}
               onSetModel={handleSetSessionModel}
+              failedRun={snapshot.failedRunBySession[selectedSessionKey]}
+              onContinue={handleContinueWithModel}
               onSetThinking={handleSetSessionThinking}
               modelOnboarding={selectedSessionModelOnboarding}
               onOpenModelSettings={(section) =>

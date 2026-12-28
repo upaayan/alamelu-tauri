@@ -1503,6 +1503,23 @@
   color: var(--muted-strong);
 }
 
+.continue-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 10px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+
+.continue-offer .model-selector {
+  margin-left: 6px;
+}
+
 .model-selector__badge:hover:not(:disabled) {
   background: var(--surface-muted);
   color: var(--muted-strong);

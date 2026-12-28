@@ -1746,18 +1746,38 @@ export async function seedCompactedModelSwitchSessionFixture(agentDir: string, w
 export interface SeededSession {
   appendMessage(message: Record<string, unknown>): string;
   appendModelChange(provider: string, modelId: string): string;
+  appendThinkingLevelChange(thinkingLevel: string): string;
   appendCompaction(summary: string, firstKeptEntryId: string, tokensBefore: number, details?: unknown, fromHook?: boolean, usage?: unknown): string;
 }
 
-/** A thread filled by the test, seeded where the alpi/rpc desktop finds it. */
-export async function seedSessionFixture(agentDir: string, workspacePath: string, title: string, fill: (session: SeededSession) => void): Promise<void> {
+/** A thread filled by the test, seeded where the alpi/rpc desktop finds it. Resolves to its file. */
+export async function seedSessionFixture(agentDir: string, workspacePath: string, title: string, fill: (session: SeededSession) => void): Promise<string> {
   const { SessionManager } = await importExternalSessionManager();
+  let file = "";
   await withAgentDirEnv(agentDir, async () => {
     const session = SessionManager.create(workspacePath, join(dirname(agentDir), "sessions"));
     fill(session);
     session.appendSessionInfo(title);
     await registerSeededSessionInCatalog(agentDir, workspacePath, session, title);
+    file = session.getSessionFile()!;
   });
+  return file;
+}
+
+/** The model and level that pi itself gives for a seeded thread, asked of a second pi. */
+export async function askPi(agentDir: string, workspacePath: string, file: string): Promise<string> {
+  const { spawnPiRpcClient } = await import("@alamelu-pi/pi-rpc-driver");
+  const client = spawnPiRpcClient({
+    piBin: await resolveExternalPiBinForTests(), cwd: workspacePath, agentDir, sessionDir: dirname(file), noExtensions: true,
+    sessionId: basename(file, ".jsonl").split("_").at(-1)!, env: { PATH: process.env.PATH, HOME: testHomeDir(dirname(agentDir)) },
+  });
+  try {
+    const { data } = await client.sendCommand({ type: "get_state" }, "ask-pi");
+    const state = data as { model: { provider: string; id: string }; thinkingLevel: string };
+    return `${state.model.provider} ${state.model.id} ${state.thinkingLevel}`;
+  } finally {
+    await client.close();
+  }
 }
 
 /** Register a seeded session in the catalog the alpi/rpc desktop reads, so the app lists it. */

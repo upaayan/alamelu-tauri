@@ -9,6 +9,7 @@ import {
   type HostUiResponse,
   type NavigateSessionTreeOptions,
   type NavigateSessionTreeResult,
+  type SessionConfig,
   type SessionEventListener,
   type SessionMessageInput,
   type SessionModelSelection,
@@ -120,11 +121,11 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
     return this.rpc.getSessionContextMessages(sessionRef);
   }
 
-  setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
+  setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<SessionConfig> {
     return this.rpc.setSessionModel(sessionRef, selection);
   }
 
-  setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<void> {
+  setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<SessionConfig> {
     return this.rpc.setSessionThinkingLevel(sessionRef, thinkingLevel);
   }
 

@@ -45,6 +45,12 @@ test("names the provider whose login expired", () => {
   assert.match(described.headline, /Settings → Providers/);
 });
 
+test("a renewal that got no answer is not called an expired login", () => {
+  const { headline } = describeError("OAuth refresh failed for xai: fetch failed");
+  assert.equal(headline, "The renewal of your xai login got no answer. Check the internet connection and try again.");
+  assert.match(describeError("OAuth refresh failed for xai: xAI OAuth token refresh failed (HTTP 400): invalid_grant: Refresh token has been revoked").headline, /xai login has expired/);
+});
+
 test("names a provider that is not connected", () => {
   const described = describeError("No API key for provider: openai-codex");
   assert.match(described.headline, /openai-codex/);
