@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Alamelu Pi: provider logins, usage per thread and model presets</title>
+<title>Alamelu Pi: provider logins, usage per thread, model presets and continuing with another model</title>
 <style>
   :root { color-scheme: light dark; --ink: #1c1d20; --soft: #5b5f66; --line: #d9dbe0; --page: #ffffff; --tint: #f4f5f7; }
   @media (prefers-color-scheme: dark) { :root { --ink: #eceded; --soft: #a5a9b0; --line: #3a3c42; --page: #1b1c1f; --tint: #26282c; } }
@@ -20,7 +20,7 @@
 </head>
 <body>
 <main>
-<h1>Alamelu Pi: provider logins, usage per thread and model presets</h1>
+<h1>Alamelu Pi: provider logins, usage per thread, model presets and continuing with another model</h1>
 <p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows.</p>
 
 <h2>What changed</h2>
@@ -113,8 +113,36 @@
   <li><b>Each machine keeps its own list.</b> It holds names only, no login or key. pi’s own default model and thinking level stay as they are.</li>
 </ol>
 
-<h2>Good to know</h2>
-<p>In an existing thread, changing the thinking level by hand clears a message you have started. It always did. A preset doesn’t.</p>
+<h1 id="continue" class="part">Continue with another model</h1>
+<p class="soft">For the moment a limit or your credit is used up, a login fails, or a model is at capacity. Same on the Mac and on Windows.</p>
+<p>A strip appears above the message box: “Continue with another model”, then your presets, then “Another model…” with the full list. One click switches the model and goes on in the same thread, with all the work done so far. The app never does this by itself.</p>
+<p>You don’t need to provoke a failure to try it. It comes up the next time one of these happens.</p>
+
+<h2>What you will see</h2>
+<table>
+  <tr><th>When</th><th>What happens</th></tr>
+  <tr><td>You click a preset or a model that a subscription or flat plan covers</td><td>The model changes and a short message goes out: “Please carry on from where this stopped.” It stands in the thread like any message of yours.</td></tr>
+  <tr><td>You click one that may charge per use</td><td>The strip asks first. With “No” nothing changes.</td></tr>
+  <tr><td>pi refused your message because there is no login</td><td>The next model has never seen it, so your own message goes out again, with its pictures.</td></tr>
+  <tr><td>You were already typing something else</td><td>It stays in the box, with its pictures. It isn’t sent.</td></tr>
+  <tr><td>The switch is refused, or only half works</td><td>Nothing is sent. The app shows the model and level pi really has, and says why if you are still in that thread. You can click again.</td></tr>
+</table>
+
+<h2>What I chose for you</h2>
+<p>Tell me if you want any of these changed.</p>
+<ol>
+  <li><b>What is left out:</b> the model that failed, on the account it failed on. If <b class="k">xai</b> fails, the same model on <b class="k">xai2</b> is offered. After a failed login, everything on that account is left out.</li>
+  <li><b>When nothing is offered:</b> no internet, timeouts, a login renewal that got no answer, a thread that is too long, an unknown model, a refusal by the model, your own Stop.</li>
+  <li><b>How long it stays:</b> until you use it, send a message, or pick another model yourself. It is gone after a restart of the app.</li>
+  <li><b>Which words count as a limit, a failed login or “at capacity”</b> is a list, not code, taken from your own past failures. If a real one is missed, send me its text.</li>
+</ol>
+
+<h2>Also fixed</h2>
+<ol>
+  <li><b>The thinking level shown is the one pi uses,</b> also after you pick another model or start a new thread. If a model doesn’t have the level you pick, you see the one pi took instead.</li>
+  <li><b>Changing the level by hand keeps the message you have started.</b> Try it: type something, then change the level.</li>
+  <li><b>If a login renewal gets no answer,</b> the app now says so and suggests checking your connection, instead of “Your login has expired”.</li>
+</ol>
 </main>
 </body>
 </html>

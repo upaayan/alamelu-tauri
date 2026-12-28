@@ -223,3 +223,52 @@ Builder: Claude Opus 5.6. PASS. The LATE point is left for Sudhir and named in t
 
 State: `continue_after_failure_check_2.json` (Failure 1 to 8, Level 1 to 5; installation and records follow the commit). Model `liquid/d1-ultra-20261015`, call `gen-dec-1798455999-Vd14A2nbItzdBSVNxbBt`, cost $0.00026.
 Criteria not met 0.04, scope breached 0.09, scope missing 0.07. No flag. Next: commit, build, install on both machines.
+
+## Implementation Audit Round 5
+
+The workflows meet criterion 11. A push to `main` or a manual `all` run starts both checks. A manual `windows` or `macos` run selects only that platform’s check and build. Each build needs only its own check, and its condition leaves the normal success requirement in place. A failed check therefore stops its own build. Windows can proceed while the Mac check is waiting for a runner (`native-build.yml:3–17,30–48,95–99`). Pull requests and standalone checks get both platforms from the default matrix and start no native build (`upgrade-compatibility.yml:3–10,15–21`).
+
+Both workflows passed `actionlint` 1.7.12. All three tests in `scripts/upgrade-wiring.test.mjs` passed. I started nothing on GitHub. The next real run remains to be checked.
+
+**I5-1 · medium · criterion 11 — The guard misses the original delay and a bypass of the check.** Lines 18–22 of `scripts/upgrade-wiring.test.mjs` check the dependency and the platform passed by the caller. They accept any check condition, skip the build condition and never read the called workflow. I ran the guard with changes in memory only. It caught a wrong dependency and a wrong platform input. It still passed when I restored the old two-platform matrix at `upgrade-compatibility.yml:20` while leaving the input declared. That version also passed `actionlint` and would make Windows wait for Mac again. The guard also passed with the Windows check set to `if: false` or the Windows build set to `if: always()`. Extend the same test to check that the matrix uses the supplied list with both platforms as the fallback, that the runner comes from the matrix, and that each check and build use the expected push and platform condition.
+
+**I5-2 · low · criterion 11 — The push rule is missing from the paragraph.** `REBUILD-PROTECTION.md:42–48` explains the separate checks, standalone runs and pull requests. Add that every push to `main` still runs both checks.
+
+Verdict: REVISE
+
+## Implementation Response Round 5
+
+Builder: Claude Opus 5.6. Both accepted.
+
+- **I5-1** The guard test now checks, for each platform, the check with its exact condition and machine, the build with the check it needs and its exact condition, and in the called workflow the list with both machines as the fallback and the runner taken from it. Tried on changed copies of both files (put back after): the old two-machine list, `if: false` on the Windows check and `if: always()` on the Windows build are each caught.
+- **I5-2** The paragraph says that every push to `main` runs both checks.
+
+## Implementation Audit Round 6
+
+**I5-1 is closed.** The guard now checks the exact conditions for each check and build, the dependency, the platform passed to the called workflow, its two-platform fallback and how it selects the runner (`scripts/upgrade-wiring.test.mjs:18–30`). I repeated the round 5 checks in memory. The guard caught all three changes it previously missed — restoring the old matrix, skipping the Windows check and letting the Windows build run after failure. It also caught a wrong dependency, a wrong platform input, a one-platform fallback and a fixed runner.
+
+**I5-2 is closed.** `REBUILD-PROTECTION.md:42–45` now says every push to `main` runs both checks and each build waits for its own check to succeed.
+
+Both unchanged workflows passed `actionlint`. All three wiring tests passed. I started nothing on GitHub. Verification on the next real run remains pending.
+
+Verdict: PASS
+
+## Deployment Verification Audit Round 1
+
+**Failure 9 and Level 6.** The installed Mac backend matches the local build and the Windows installation reply byte for byte by SHA-256. No app source changed after `bce045e`. The Mac passed strict, deep signature verification with the same signing identity and hardened runtime as the previous copy. I found both retained versions on each machine. The Windows installer checksum matched, it exited 0, and its before and after file checks matched. The laptop replies and picture show an existing thread, no offer and a normal close. The saved commands have hard time limits and closed input. The Mac and laptop thread counts and list marks agree with the record. I used the recorded login checks and cleanup report. I opened neither app, read no login files and made no relay or AWS calls.
+
+**Failure 10.** The new memory card is present. All 32 Mac kit files match the manifest and repository. The laptop archive has the same manifest and both remote copies reported zero differences. The old guide warning is gone. The two pushed commits contain only this work. The five files awaiting the records commit are all related to it. That commit and push are still pending.
+
+**Failure 11.** In run `52281988847`, both checks and the Windows build passed. Only the Mac build was cancelled. In run `52283713952` on `9a722e8`, the Windows check passed at 16:48:03 IST. The build started at 16:48:06 and passed at 16:51:44 while the Mac check was still queued. The Mac job’s reported start time marks entry into the queue. No step had run. This confirms the wait is gone.
+
+**D1-1 · low · Failure 10 — The guide promises too much about expired logins.** `provider_login_guide.html:144` says the warning appears only for a real expiry. `user-facing-errors.ts:32–40` makes an exception for “fetch failed” but still labels other renewal errors as expired, including “Login cancelled” from `continue-after-failure.test.mjs:38`. Replace that line with “If a login renewal gets no answer, the app now says so and suggests checking your connection.”
+
+**D1-2 · low · Failure 10 — The upgrade note leaves out one check for resending a message.** `REBUILD-PROTECTION.md:293` points only to `refused`. The driver must receive a negative answer to the prompt itself (`pi-rpc-driver.ts:263–278`). The store also needs a recognized failure reason (`app-store.ts:2503–2507`). Tell the maintainer to check that a new missing-login wording matches both `login` and `refused`. The same words in a later failed reply do not justify resending the original.
+
+**D1-3 · low · Failure 9 — Qualify the window comparison.** At `continue_after_failure_implementation.md:109`, the timestamp-only change is verified on the Mac. The laptop’s file comparison covers the installer. The summaries before opening and after closing (`out.alpi179845664410154` and `out.alpi17984567486212`) show the same thread list and an eight-character draft, without comparing every window setting. Say “On the Mac only the last-viewed time changed. On Windows the draft still measured eight characters after closing.”
+
+Verdict: PASS
+
+## Deployment Verification Response Round 1
+
+Builder: Claude Opus 5.6. PASS. D1-1, D1-2 and D1-3 are put in as proposed; the maintenance kits were synced again after D1-2.

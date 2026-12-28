@@ -48,7 +48,7 @@ needed: a test extension inside the real pi refuses the level "high" when it is 
 | Level 4 | The existing preset tests |
 | Failure 8, Level 5 | The table above |
 
-Pictures (dark, light, the list, the question): `/private/tmp/alpi-next/caf/shots.png`. Failure 9, 10 and Level 6 follow with the installation.
+Pictures (dark, light, the list, the question): `/private/tmp/alpi-next/caf/shots.png`. Failure 9, 10 and Level 6: "Installation" and "Records" below.
 
 ## Verification Round 2 (28 Dec 2026, after Implementation Audit Round 1; the lines on I2-2 and I2-4 are from after round 2)
 
@@ -82,6 +82,40 @@ Another thread's work kept the Mac very busy during these runs (load 30 to 59). 
 | Unit tests | 99 passed, 0 failed |
 
 I3-1: the level window test sends `/model second:second-1`, which pi takes two seconds over, and types "My next question" at once. The model changes, the question stays in the box and in the saved draft, nothing is sent.
+
+## The build file (criterion 11, added by Sudhir on 28 Dec)
+
+`native-build.yml` calls `upgrade-compatibility.yml` once per platform instead of once for both; the macOS job needs the macOS check, the Windows job the Windows check. `upgrade-compatibility.yml` takes the machine as an optional input; without it (run by hand, pull request) it checks both,
+as before. The guard test `scripts/upgrade-wiring.test.mjs` holds all of this for both platforms: conditions, machine, dependency. `actionlint` clean; guard test 3 passed; three changed copies (old list, check off, build always) are caught. Pushed after today's installer was downloaded (`9a722e8`), since a push stops a running build.
+
+**First real run** (`52283713952`, commit `9a722e8`, 28 Dec 16:47): both checks started within 8 seconds of the push at 16:47:18. The Windows check passed and the Windows installer build started at 16:48:06; it was ready at 16:51:44, four and a half minutes after the push, while the Mac check was still waiting for a machine.
+
+## Installation (28 Dec 2026, 16:37 to 16:49)
+
+**One commit, both machines:** `bce045e` on `main`, pushed. GitHub "Native builds" run `52281988847` on that commit: both compatibility checks and the Windows AMD64 build succeeded. Its Mac app job was still waiting for a machine and was ended by the next push; the Mac app doesn't come from there.
+
+| | Mac | Windows + WSL |
+| --- | --- | --- |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | the run's installer, sha256 `1b05ed59...32d1ae09a`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `59b895041e3a1892...8686841f84` | the same `59b895041e3a1892...8686841f84` |
+| Signature | valid, "Alamelu Pi Local Code Signing", hardened runtime | not signed, as before |
+| pi and adapter | not touched: 1.9.0, stock 0.5.3 | not touched: 1.9.0, stock 0.5.3 |
+| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | 6, 0 archived, 4 folders, list mark `48f30aa396ea`: same; thread files and window state unchanged by the installer |
+| Login, settings and model files, before and after | `7177ae081ee1`, `46bd4b7409c0`, `3ffed7b94fd4`: same | `3914362e052a`, `aa2a18773830`, `9b0e5a9a0244`: same |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-continue-20261228` | `Alamelu Pi Maintenance\app-before-continue-20261228` |
+| Older copies | `...before-presets-20261227` still there | `app-before-presets-20261227` still there |
+| The new app opened on a thread he already had | "Google AI Ultra plan · gemini-4-neon xhigh", usage line, no strip (no failure) | "Meta · Meta Muse Spark 1.3 Contributor high", usage line, no strip (no failure) |
+
+Both apps were closed before, were opened for the look, and were closed normally afterwards: all processes ended within 3 s on each. Nothing was typed or sent. On the Mac only the last-viewed time changed in the window state. On Windows the draft still measured eight characters after closing.
+
+**The laptop, with nobody near it:** every command ran inside its own hard limit (`timeout -k`) and without an interactive shell: the state (twice before, once after), the installation (33 s in all), the look with closing (33 s), the kit copies and the tidying up. No restart of Windows or Linux; the relay and its window were not touched. The installer and the picture
+were removed from the relay's bucket right after; nothing else in AWS was changed.
+
+A real failure in his own threads was not provoked. How the strip looks and works is shown by the window tests and the pictures taken in them.
+
+**Records:** `REBUILD-PROTECTION.md` (new section, last verified release, the paragraph on the two checks); the guide `documents/provider_login_guide.html` has the part "Continue with another model", and its old note on lost messages is gone; the repo-memory card on Alamelu Pi's versions replaced (new:
+`mem_c2aa1b72b25c`, global like the old one; `memory_check`: OK); the maintenance kits on the Mac, in WSL and on Windows synced: 32 files each, one changed (`REBUILD-PROTECTION.md`), all equal to the manifest; the adapter check from the WSL copy: PASS, stock 0.5.3. My temporary files on the laptop are in
+WSL's trash (`alpi-temp-20261228-continue`); no relay objects of mine are left.
 
 ## Seen on the way, not changed
 

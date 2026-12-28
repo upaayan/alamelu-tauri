@@ -57,3 +57,10 @@ He was also told: if a switch only half works, nothing is sent and the app shows
 ## Not in this round
 
 Repeating with the same model on the same account, switching by itself, a fixed order of fallback models, continuing after other failures.
+
+## Sudhir added (28 Dec, 16:42)
+
+Told that the Windows installer had waited over five minutes for a free Mac machine at GitHub, and that "a small change to our build file would let the Windows build start without it": "Yes please". So:
+
+11. **The Windows installer no longer waits for the Mac check.** Each native build waits only for the check on its own platform; both checks still run on every push, and a build whose own check fails still doesn't start. The guard test and `REBUILD-PROTECTION.md` say the same.
+    Check: `actionlint`, the guard test, and the next real run on GitHub.

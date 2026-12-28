@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-27, both machines from commit `e918e6b`, pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, both machines from commit `bce045e`, pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
@@ -40,7 +40,10 @@ verifies the retained recovery assets and runs eight negative package-protection
 tests. No Rust, Pi installation, credentials or model calls are needed.
 
 Both native GitHub Actions jobs depend on `upgrade-compatibility.yml` succeeding
-on macOS and Windows **before Rust setup or compilation**. Run that workflow alone
+on their own platform **before Rust setup or compilation**. Every push to `main` runs
+both checks. The Windows installer
+doesn't wait for the Mac check: GitHub often has no Mac machine free (Sudhir, 28 Dec
+2026). Run that workflow alone, on both platforms,
 with `gh workflow run upgrade-compatibility.yml` when checking a proposed upgrade.
 It also runs on pull requests. The local `build:tauri:backend` command runs the
 same gate; `build:tauri`, `check:tauri`, and Tauri's `beforeBuildCommand` reach it.
@@ -276,6 +279,23 @@ Commit `e918e6b`. Favourites beside the model name: one click sets account, mode
 
 Criteria, plan, audit and results: `documents/plan-audit-implementation/model_presets_{criteria,plan,audit,implementation}.md`. For Sudhir:
 the part "Model presets" in `documents/provider_login_guide.html`.
+
+## Release 2026-12-28 — continue with another model after a failure; still pi 1.9.0 + stock adapter 0.5.3
+
+Commit `bce045e`. After a used-up limit, a failed login or a model at capacity, a strip above the message box offers the presets and the other models. What to keep in mind when changing or upgrading:
+
+- **Which failures count is a list,** `apps/desktop/src/continue-after-failure.json`, taken from Sudhir's real failures; so is the sentence that is sent. A new wording goes into the list, not into code. After an upgrade, look at new error texts in his threads if the
+  strip doesn't show when it should.
+- **The model and level shown come from pi:** after every change of model or level, and in a new thread, the driver asks `get_state` (`takeUpChange`, `createSession` in `pi-rpc-driver.ts`). pi picks a level of its own after a model change and quietly
+  replaces one the model doesn't have. If pi stops telling, the app shows no level and says so, rather than guess.
+- **A model or level picked by hand and a click on the strip keep each other out** in a thread until they are done (`changeByHand`, `continueWithModel` in `app-store-composer.ts`). Every new way to change a model must go through one of the two, or a
+  message can go to a model he didn't choose.
+- **"No API key found for ..." as pi's answer to a message means pi never took it.** Then the message itself is sent again, not "Please carry on". If an upgrade changes that wording, it must match both `login` and `refused` in the
+  list. Only pi's no to the message itself counts (the answer to `prompt`); the same words in a later failed reply don't.
+- **What waits in the message box belongs to the window.** The backend doesn't clear it after a pick; only the window knows what is in it at that moment.
+
+Criteria, plan, audit and results: `documents/plan-audit-implementation/continue_after_failure_{criteria,plan,audit,implementation}.md` and `thinking_level_shown_criteria.md`. For Sudhir: the part "Continue with another model" in
+`documents/provider_login_guide.html`.
 
 ## Connection, copies and cleanup
 
