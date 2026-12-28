@@ -24,6 +24,19 @@ interface DiffPanelProps {
   readonly fileRequest?: DiffPanelFileRequest | null;
 }
 
+/** A Windows path as Linux sees it, where pi runs: C:\work is /mnt/c/work, \\wsl.localhost\Ubuntu\home is /home. Others stay. */
+function pathForPi(name: string): string {
+  if (!/^([A-Za-z]:|\\\\)/.test(name)) return name;
+  return name.replace(/\\/g, "/").replace(/^\/\/[^/]+\/[^/]+/, "").replace(/^([A-Za-z]):/, (_, drive: string) => `/mnt/${drive.toLowerCase()}`);
+}
+
+/** pi names a file as "src/a.ts", "./src/a.ts" or with its whole path. */
+export function isSameFile(folder: string, listed: string, named: string): boolean {
+  const start = `${pathForPi(folder).replace(/\/$/, "")}/`;
+  const file = pathForPi(named);
+  return listed === (file.startsWith(start) ? file.slice(start.length) : file.replace(/^\.\//, ""));
+}
+
 export function DiffPanel({
   workspaceId,
   sessionId,
@@ -33,8 +46,12 @@ export function DiffPanel({
 }: DiffPanelProps) {
   const [files, setFiles] = useState<readonly ChangedFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [diffText, setDiffText] = useState("");
+  const [diff, setDiff] = useState({ file: "", text: "" });
   const [loading, setLoading] = useState(false);
+  const [listVersion, setListVersion] = useState(0);
+  const [stageError, setStageError] = useState("");
+  const latestRefresh = useRef(0);
+  const wantedFile = useRef<string | undefined>(undefined);
   const [reviewed, setReviewed] = useState<ReadonlySet<string>>(() =>
     loadReviewed(workspaceId, sessionId),
   );
@@ -45,10 +62,19 @@ export function DiffPanel({
 
   const refresh = useCallback(() => {
     setLoading(true);
+    const refreshId = ++latestRefresh.current;
     void api.getChangedFiles(workspaceId).then((result) => {
+      if (refreshId !== latestRefresh.current) return;
+      const wanted = wantedFile.current;
+      wantedFile.current = undefined;
       setFiles(result);
+      setListVersion(refreshId);
       setSelectedFile((current) =>
-        current && !result.some((f) => f.path === current) ? null : current,
+        wanted
+          ? (result.find((f) => isSameFile(workspaceId, f.path, wanted))?.path ?? null)
+          : current && !result.some((f) => f.path === current)
+            ? null
+            : current,
       );
       setReviewed((current) => {
         const pruned = pruneReviewed(current, result.map((f) => f.path));
@@ -76,16 +102,25 @@ export function DiffPanel({
 
   useEffect(() => {
     if (!fileRequest) return;
-    setSelectedFile(fileRequest.path);
+    wantedFile.current = fileRequest.path;
+    refresh();
   }, [fileRequest]);
 
   useEffect(() => {
-    if (!selectedFile) {
-      setDiffText("");
-      return;
-    }
-    void api.getFileDiff(workspaceId, selectedFile).then(setDiffText);
-  }, [api, workspaceId, selectedFile]);
+    setStageError("");
+  }, [selectedFile]);
+
+  // Again after each new list: the file may have changed once more.
+  useEffect(() => {
+    if (!selectedFile) return undefined;
+    let current = true;
+    void api.getFileDiff(workspaceId, selectedFile).then((text) => {
+      if (current) setDiff({ file: selectedFile, text });
+    });
+    return () => {
+      current = false;
+    };
+  }, [api, workspaceId, selectedFile, listVersion]);
 
   const fileListRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -97,7 +132,10 @@ export function DiffPanel({
   }, [selectedFile, files]);
 
   const handleStage = (filePath: string) => {
-    void api.stageFile(workspaceId, filePath).then(refresh);
+    setStageError("");
+    void api.stageFile(workspaceId, filePath).then(refresh, (error) => {
+      setStageError(`${filePath} could not be staged: ${error instanceof Error ? error.message : String(error)}`);
+    });
   };
 
   const toggleReviewed = useCallback(
@@ -169,7 +207,11 @@ export function DiffPanel({
                   <button
                     className="diff-panel__file-name"
                     type="button"
-                    onClick={() => setSelectedFile(file.path === selectedFile ? null : file.path)}
+                    onClick={() => {
+                      // His click counts more than a file asked for before it.
+                      wantedFile.current = undefined;
+                      setSelectedFile(file.path === selectedFile ? null : file.path);
+                    }}
                   >
                     <span className={`diff-panel__status-dot diff-panel__status-dot--${file.status}`} />
                     <span>{file.path}</span>
@@ -187,10 +229,16 @@ export function DiffPanel({
             })}
           </div>
 
-          {selectedFile && diffText ? (
+          {stageError ? (
+            <div className="diff-panel__empty" role="alert">
+              {stageError}
+            </div>
+          ) : null}
+
+          {selectedFile && diff.file === selectedFile && diff.text ? (
             <div className="diff-panel__viewer">
               <div className="diff-panel__viewer-header">{selectedFile}</div>
-              <InlineDiff diff={diffText} language={extensionToLanguage(selectedFile)} />
+              <InlineDiff diff={diff.text} language={extensionToLanguage(selectedFile)} />
             </div>
           ) : null}
         </>

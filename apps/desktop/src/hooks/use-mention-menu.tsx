@@ -41,15 +41,6 @@ export function useMentionMenu({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [suppressed, setSuppressed] = useState(false);
 
-  // Fetch file list when workspace changes
-  useEffect(() => {
-    if (!api || !workspaceId) {
-      setAllFiles([]);
-      return;
-    }
-    void api.listWorkspaceFiles(workspaceId).then(setAllFiles).catch(() => setAllFiles([]));
-  }, [api, workspaceId]);
-
   // Reset suppression when draft changes
   useEffect(() => {
     setSuppressed(false);
@@ -62,6 +53,22 @@ export function useMentionMenu({
     }
     return extractMentionQuery(composerDraft);
   }, [composerDraft, suppressed]);
+
+  // Asked at each opening, because pi writes and deletes files all the time. The last answer goes with the menu.
+  const isMentioning = mentionMatch !== null;
+  useEffect(() => {
+    if (!api || !workspaceId || !isMentioning) {
+      return undefined;
+    }
+    let wanted = true;
+    void api.listWorkspaceFiles(workspaceId).catch(() => []).then((files) => {
+      if (wanted) setAllFiles(files);
+    });
+    return () => {
+      wanted = false;
+      setAllFiles([]);
+    };
+  }, [api, isMentioning, workspaceId]);
 
   const mentionOptions = useMemo(() => {
     if (!mentionMatch) {
@@ -104,7 +111,8 @@ export function useMentionMenu({
 
   const handleMentionKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!showMentionMenu) {
+      // Shift+Enter is a new line.
+      if (!showMentionMenu || event.nativeEvent.isComposing || (event.key === "Enter" && event.shiftKey)) {
         return false;
       }
 

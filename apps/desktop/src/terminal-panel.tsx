@@ -7,7 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { WorkspaceRecord } from "./desktop-state";
 import { CloseIcon, MaximizeIcon, MinimizeIcon, PlusIcon, RefreshIcon } from "./icons";
 import type { TerminalPanelSnapshot, TerminalSessionSnapshot, TerminalSize } from "./ipc";
-import { appendTerminalReplay } from "./terminal-model";
+import { appendTerminalReplay, terminalInputPieces } from "./terminal-model";
 
 const MIN_TERMINAL_HEIGHT = 220;
 const DEFAULT_TERMINAL_HEIGHT = 340;
@@ -38,6 +38,9 @@ export function TerminalPanel({
   const terminalRef = useRef<Terminal | null>(null);
   const activeTerminalIdRef = useRef("");
   const lastSizeRef = useRef<TerminalSize>({ cols: 80, rows: 24 });
+  /** The terminal that was told lastSizeRef; another tab may still have an older size. */
+  const sizedTerminalIdRef = useRef("");
+  const lastWriteRef = useRef<Promise<unknown>>(Promise.resolve());
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [panel, setPanel] = useState<TerminalPanelSnapshot | null>(null);
   const [error, setError] = useState<string>("");
@@ -47,18 +50,25 @@ export function TerminalPanel({
     [panel],
   );
 
+  /** Shows what came of it. A failure leaves the running terminals as they are. */
+  const change = useCallback(async (request: () => Promise<TerminalPanelSnapshot | null>) => {
+    try {
+      const nextPanel = await request();
+      setError("");
+      return nextPanel;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return undefined;
+    }
+  }, []);
+
   const requestPanel = useCallback(async () => {
     if (!api) {
       return;
     }
-    try {
-      const nextPanel = await api.ensureTerminalPanel(workspace.id, sessionId, lastSizeRef.current);
-      setPanel(nextPanel);
-      setError("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [api, sessionId, workspace.id]);
+    const nextPanel = await change(() => api.ensureTerminalPanel(workspace.id, sessionId, lastSizeRef.current));
+    if (nextPanel) setPanel(nextPanel);
+  }, [api, change, sessionId, workspace.id]);
 
   useEffect(() => {
     setPanel(null);
@@ -70,17 +80,17 @@ export function TerminalPanel({
     if (!api) {
       return;
     }
-    const nextPanel = await api.createTerminalSession(workspace.id, sessionId, lastSizeRef.current);
-    setPanel(nextPanel);
-  }, [api, sessionId, workspace.id]);
+    const nextPanel = await change(() => api.createTerminalSession(workspace.id, sessionId, lastSizeRef.current));
+    if (nextPanel) setPanel(nextPanel);
+  }, [api, change, sessionId, workspace.id]);
 
   const setActiveTerminal = useCallback(async (terminalId: string) => {
     if (!api) {
       return;
     }
-    const nextPanel = await api.setActiveTerminalSession(workspace.id, sessionId, terminalId);
-    setPanel(nextPanel);
-  }, [api, sessionId, workspace.id]);
+    const nextPanel = await change(() => api.setActiveTerminalSession(workspace.id, sessionId, terminalId));
+    if (nextPanel) setPanel(nextPanel);
+  }, [api, change, sessionId, workspace.id]);
 
   const closeTerminal = useCallback(async (terminalId: string) => {
     if (!api) {
@@ -99,10 +109,12 @@ export function TerminalPanel({
     if (!api || !activeSession) {
       return;
     }
-    const nextPanel = await api.restartTerminalSession(activeSession.id, lastSizeRef.current);
-    terminalRef.current?.reset();
-    setPanel(nextPanel);
-  }, [activeSession, api]);
+    const nextPanel = await change(() => api.restartTerminalSession(activeSession.id, lastSizeRef.current));
+    if (nextPanel) {
+      terminalRef.current?.reset();
+      setPanel(nextPanel);
+    }
+  }, [activeSession, api, change]);
 
   const fitAndResize = useCallback(() => {
     const terminal = terminalRef.current;
@@ -113,9 +125,14 @@ export function TerminalPanel({
     }
     fitAddon.fit();
     const nextSize = { cols: terminal.cols, rows: terminal.rows };
-    if (nextSize.cols === lastSizeRef.current.cols && nextSize.rows === lastSizeRef.current.rows) {
+    if (
+      sizedTerminalIdRef.current === terminalId &&
+      nextSize.cols === lastSizeRef.current.cols &&
+      nextSize.rows === lastSizeRef.current.rows
+    ) {
       return;
     }
+    sizedTerminalIdRef.current = terminalId;
     lastSizeRef.current = nextSize;
     void api.resizeTerminal(terminalId, nextSize);
   }, [api]);
@@ -227,8 +244,25 @@ export function TerminalPanel({
       }
       return true;
     });
+    const send = (data: string) => {
+      lastWriteRef.current = lastWriteRef.current
+        .then(async () => {
+          // A piece that fails ends its paste: the rest must not arrive without it.
+          for (const piece of terminalInputPieces(data)) await api.writeTerminal(activeSession.id, piece);
+        })
+        .catch((err: unknown) => {
+          setError(`Not everything arrived in the terminal: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    };
+    // Saved output holds questions of programs that ended long ago; the answers to them would be typed into his shell.
+    let replaying = Boolean(activeSession.replay);
+    let his = false;
+    onUserInput(terminal, () => {
+      his = true;
+    });
     terminal.onData((data) => {
-      void api.writeTerminal(activeSession.id, data);
+      if (his || !replaying) send(data);
+      his = false;
     });
     terminal.onTitleChange((title) => {
       void api.setTerminalTitle(activeSession.id, title);
@@ -239,7 +273,9 @@ export function TerminalPanel({
     });
     terminal.open(container);
     if (activeSession.replay) {
-      terminal.write(activeSession.replay);
+      terminal.write(activeSession.replay, () => {
+        replaying = false;
+      });
     }
     terminal.focus();
     terminalRef.current = terminal;
@@ -347,11 +383,8 @@ export function TerminalPanel({
           </button>
         </div>
       </div>
-      {error ? (
-        <div className="terminal-panel__error">{error}</div>
-      ) : (
-        <div className="terminal-panel__viewport" ref={containerRef} />
-      )}
+      {error ? <div className="terminal-panel__error">{error}</div> : null}
+      <div className="terminal-panel__viewport" ref={containerRef} />
     </section>
   );
 }
@@ -368,6 +401,12 @@ function updateSession(
     ...panel,
     sessions: panel.sessions.map((session) => session.id === terminalId ? update(session) : session),
   };
+}
+
+/** Called just before the data he typed, pasted or wrote with an input method. xterm tells it from its own answers only inside. */
+function onUserInput(terminal: Terminal, listener: () => void): void {
+  const { _core } = terminal as unknown as { _core: { coreService: { onUserInput(listener: () => void): void } } };
+  _core.coreService.onUserInput(listener);
 }
 
 function macTerminalSequenceForEvent(event: KeyboardEvent): string | undefined {

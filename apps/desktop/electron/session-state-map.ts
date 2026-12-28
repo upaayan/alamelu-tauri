@@ -26,6 +26,14 @@ export interface QueuedComposerEditState {
   readonly restoreAttachments: readonly ComposerAttachment[];
 }
 
+/** The red line of a thread, or the general one. */
+export interface SessionError {
+  readonly headline: string;
+  readonly detail?: string | undefined;
+  /** What failed, if doing that same thing with success settles it. Any other line of a thread stays until he writes there or it works again. */
+  readonly about?: "opening" | "list" | undefined;
+}
+
 /**
  * Consolidates all per-session Maps (and one Set) that DesktopAppStore
  * maintains for runtime session state.  Having them in a single class
@@ -40,7 +48,7 @@ export class SessionStateMap {
   readonly queuedComposerEditsBySession = new Map<string, QueuedComposerEditState>();
   readonly sessionConfigBySession = new Map<string, SessionConfig>();
   readonly lastViewedAtBySession = new Map<string, string>();
-  readonly sessionErrorsBySession = new Map<string, string>();
+  readonly sessionErrorsBySession = new Map<string, SessionError>();
   readonly sessionSubscriptions = new Map<string, () => void>();
   readonly activeAssistantMessageBySession = new Map<string, string>();
   readonly runningSinceBySession = new Map<string, string>();
@@ -56,6 +64,12 @@ export class SessionStateMap {
   readonly continuingSessions = new Set<string>();
   /** How many models or levels picked by hand a thread is still taking. */
   readonly changesByHand = new Map<string, number>();
+  /** The last message of a thread that is still on its way to the driver; ends when the driver has it, or it has failed. */
+  readonly sendsUnderWay = new Map<string, Promise<void>>();
+  /** The /compact a thread's pi is busy with, as he typed it. */
+  readonly typedCompactions = new Map<string, string>();
+  /** The running number of `composerDraftChanges`. */
+  draftChangeCount = 0;
   readonly extensionUiBySession = new Map<string, MutableSessionExtensionUiState>();
   readonly pendingAutoTitleBySession = new Map<string, PendingAutoTitle>();
   readonly loadedTranscriptKeys = new Set<string>();
@@ -93,6 +107,7 @@ export class SessionStateMap {
     this.sessionCommandsBySession.delete(key);
     this.sessionUsageBySession.delete(key);
     this.failedRunBySession.delete(key);
+    this.typedCompactions.delete(key);
     this.extensionUiBySession.delete(key);
     this.pendingAutoTitleBySession.delete(key);
     pendingAutoTitle?.cancel();

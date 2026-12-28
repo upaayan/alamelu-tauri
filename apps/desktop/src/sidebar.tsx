@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   DndContext,
   DragOverlay,
@@ -276,7 +277,27 @@ export function Sidebar(props: SidebarProps) {
           </DndContext>
         )}
       </div>
+      {wsMenu.workspaceToRemove ? createPortal(<RemoveFolderDialog wsMenu={wsMenu} name={wsMenu.workspaceToRemove.name} />, document.body) : null}
     </aside>
+  );
+}
+
+function RemoveFolderDialog({ wsMenu, name }: { readonly wsMenu: WorkspaceMenuState; readonly name: string }) {
+  return (
+    <div className="extension-dialog-backdrop">
+      <div aria-labelledby="remove-folder-title" className="extension-dialog" data-testid="remove-folder-dialog" role="dialog">
+        <div className="extension-dialog__title" id="remove-folder-title">Remove {name} from Alamelu Pi?</div>
+        <p className="extension-dialog__body">No files are deleted. Its threads are back when you open the folder again.</p>
+        <div className="extension-dialog__actions">
+          <button className="button button--secondary" type="button" onClick={wsMenu.cancelRemoveWorkspace}>
+            Cancel
+          </button>
+          <button autoFocus className="button button--primary" type="button" onClick={wsMenu.confirmRemoveWorkspace}>
+            Remove
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -832,7 +853,7 @@ export function SearchPopup({
 }) {
   const [query, setQuery] = useState("");
   const trimmed = query.trim().toLowerCase();
-  const results = (trimmed
+  const matches = trimmed
     ? items.filter(
         ({ thread, workspaceName }) =>
           thread.session.title.toLowerCase().includes(trimmed) ||
@@ -841,8 +862,8 @@ export function SearchPopup({
       )
     : [...items].sort((left, right) =>
         right.thread.session.updatedAt.localeCompare(left.thread.session.updatedAt),
-      )
-  ).slice(0, 9);
+      );
+  const results = matches.slice(0, 9);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -893,6 +914,9 @@ export function SearchPopup({
             </li>
           ))}
           {results.length === 0 ? <li className="sidebar-empty">No matching chats.</li> : null}
+          {matches.length > results.length ? (
+            <li className="sidebar-empty">{`${results.length} of ${matches.length} shown. Type more to find the others.`}</li>
+          ) : null}
         </ul>
       </div>
     </div>

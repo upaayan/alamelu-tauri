@@ -9,15 +9,17 @@ import {
   type ComposerImageAttachment,
   type DesktopAppState,
   type NewThreadEnvironment,
+  type ReadAttachments,
   type SelectedTranscriptRecord,
   type StartThreadInput,
   type WorktreeRecord,
   type WorkspaceRecord,
+  type WorkspaceSessionTarget,
 } from "./desktop-state";
-import { formatRelativeTime } from "./string-utils";
+import { formatRelativeTime, joinDrafts } from "./string-utils";
 import { ComposerPanel } from "./composer-panel";
 import { DiffPanel, type DiffPanelFileRequest } from "./diff-panel";
-import { buildModelOptions } from "./composer-commands";
+import { buildModelOptions, changeDraft, firstMessageCommandError, hasRuntimeSlashCommand, thinkingOptionsFor, usableThinkingLevel } from "./composer-commands";
 import { parseComposerCommand, parseTreeComposerCommand } from "./composer-commands";
 import {
   desktopCommands,
@@ -114,6 +116,11 @@ function updateSnapshot(
   });
 }
 
+/** Without a thread there is no message box to show it above. */
+function EmptyPanelError({ message }: { readonly message: string | undefined }) {
+  return message ? <div className="error-banner" data-testid="empty-panel-error">{message}</div> : null;
+}
+
 function formatUiError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -162,6 +169,25 @@ function storeSidebarWidth(width: number): void {
   }
 }
 
+/** What stands in the message box and the thread it was written in. They go together, so a late answer or a late save can't mix up two threads. */
+interface ComposerBox {
+  readonly key: string;
+  readonly target?: WorkspaceSessionTarget;
+  readonly text: string;
+  /** Not saved in the thread yet. */
+  readonly edited: boolean;
+  /** The last of `composerDraftChanges` that is in the text. */
+  readonly seen: number;
+}
+
+/** Stands for the new-thread box where a thread's key is asked for. */
+const NEW_THREAD_KEY = "new-thread";
+
+function withoutOne(keys: readonly string[], key: string): readonly string[] {
+  const index = keys.indexOf(key);
+  return index === -1 ? keys : [...keys.slice(0, index), ...keys.slice(index + 1)];
+}
+
 type BusyActivity = "Working" | "Compacting conversation";
 
 function useBusyLabel(startedAt: string | undefined, activity: BusyActivity) {
@@ -203,7 +229,7 @@ function formatBusyLabel(startedAt: string | undefined, activity: BusyActivity):
 
 export default function App() {
   const [snapshot, setSnapshot, selectedTranscript] = useDesktopAppState();
-  const [composerDraft, setComposerDraft] = useState("");
+  const [box, setBox] = useState<ComposerBox>({ key: "", text: "", edited: false, seen: 0 });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settingsWorkspaceId, setSettingsWorkspaceId] = useState("");
   const [skillsWorkspaceId, setSkillsWorkspaceId] = useState("");
@@ -219,10 +245,16 @@ export default function App() {
   const [newThreadComposerError, setNewThreadComposerError] = useState<string | undefined>();
   const [newThreadComposerErrorDetail, setNewThreadComposerErrorDetail] = useState<string | undefined>();
   const [startingThread, setStartingThread] = useState(false);
+  const startingThreadRef = useRef(false);
   const [switchingModel, setSwitchingModel] = useState(false);
-  /** The thread a preset is being set in, or "". */
-  const [applyingPresetTo, setApplyingPresetTo] = useState("");
+  /** Threads with a model or level on its way to pi. */
+  const [changingModelIn, setChangingModelIn] = useState<readonly string[]>([]);
+  /** Threads (or NEW_THREAD_KEY) for which files are being read. */
+  const [readingFilesFor, setReadingFilesFor] = useState<readonly string[]>([]);
+  const [refusedFilesBySession, setRefusedFilesBySession] = useState<Readonly<Record<string, string>>>({});
+  const [sentAttachmentIds, setSentAttachmentIds] = useState<readonly string[]>([]);
   const [providerLoginState, setProviderLoginState] = useState<ProviderLoginState>({ status: "idle" });
+  const [openFolderError, setOpenFolderError] = useState<string>();
   const [testingProviderIds, setTestingProviderIds] = useState<ReadonlySet<string>>(new Set());
   const [themeMode, setThemeMode] = useState<"system" | "light" | "dark">("system");
   const [notificationPermissionStatus, setNotificationPermissionStatus] =
@@ -266,7 +298,7 @@ export default function App() {
   const [openTerminalSessionKey, setOpenTerminalSessionKey] = useState("");
   const [takeoverTerminalSessionKey, setTakeoverTerminalSessionKey] = useState("");
   const [terminalHeight, setTerminalHeight] = useState(340);
-  const [diffFileRequest, setDiffFileRequest] = useState<DiffPanelFileRequest | null>(null);
+  const [diffFileRequest, setDiffFileRequest] = useState<(DiffPanelFileRequest & { readonly sessionKey: string }) | null>(null);
   const [timelinePaneMountVersion, setTimelinePaneMountVersion] = useState(0);
   const [disableTimelineVirtualization, setDisableTimelineVirtualization] = useState(true);
   const [preferredSidebarWidth, setPreferredSidebarWidth] = useState(getStoredSidebarWidth);
@@ -362,7 +394,7 @@ export default function App() {
         return snapshot.workspaces.find((workspace) => !isSystemWorkspace(workspace));
       })()
     : undefined;
-  const selectedSession = snapshot ? (getSelectedSession(snapshot) ?? selectedWorkspace?.sessions[0]) : undefined;
+  const selectedSession = snapshot ? (getSelectedSession(snapshot) ?? selectedWorkspace?.sessions.find((session) => !session.archivedAt)) : undefined;
   const {
     activeWorktrees,
     linkedWorktreeByWorkspaceId,
@@ -428,17 +460,11 @@ export default function App() {
     (
       workspaceId: string,
       providerId: string,
-      onSuccess?: (state: DesktopAppState) => void,
     ) => {
       if (!api) {
         return;
       }
       void updateSnapshot(api, setSnapshot, () => api.loginProvider(workspaceId, providerId))
-        .then((state) => {
-          if (!state.lastError) {
-            onSuccess?.(state);
-          }
-        })
         .catch((error) => {
           const message = formatUiError(error);
           if (message.toLowerCase().includes("cancel")) {
@@ -533,30 +559,40 @@ export default function App() {
   const selectedDefaultEnabled = buildModelOptions(selectedModelRuntime).some(
     (m) => m.providerId === selectedModelRuntime?.settings.defaultProvider && m.modelId === selectedModelRuntime?.settings.defaultModelId,
   );
+  const selectedSessionKey = selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
+  const isOpeningSession = Boolean(snapshot?.openingSessions.includes(selectedSessionKey));
+  // Until pi has opened the thread, its model isn't known, and the default would be a guess.
+  const isModelUnknown = isOpeningSession && !selectedSession?.config?.modelId;
   const resolvedSessionProvider =
     selectedSession?.config?.provider ??
-    (selectedDefaultEnabled ? selectedModelRuntime?.settings.defaultProvider : undefined);
+    (selectedDefaultEnabled && !isModelUnknown ? selectedModelRuntime?.settings.defaultProvider : undefined);
   const resolvedSessionModelId =
     selectedSession?.config?.modelId ??
-    (selectedDefaultEnabled ? selectedModelRuntime?.settings.defaultModelId : undefined);
+    (selectedDefaultEnabled && !isModelUnknown ? selectedModelRuntime?.settings.defaultModelId : undefined);
   const resolvedSessionThinkingLevel =
     // A thread with a model but no level: pi didn't say it, so the default would be a guess.
     selectedSession?.config?.thinkingLevel ??
-    (selectedSession?.config?.modelId ? undefined : selectedModelRuntime?.settings.defaultThinkingLevel);
+    (selectedSession?.config?.modelId || isModelUnknown ? undefined : selectedModelRuntime?.settings.defaultThinkingLevel);
   const resolvedNewThreadProvider = newThreadProvider ?? (newThreadDefaultEnabled ? newThreadRuntime?.settings.defaultProvider : undefined);
   const resolvedNewThreadModelId = newThreadModelId ?? (newThreadDefaultEnabled ? newThreadRuntime?.settings.defaultModelId : undefined);
-  const resolvedNewThreadThinkingLevel = newThreadThinkingLevel ?? newThreadRuntime?.settings.defaultThinkingLevel;
-  const selectedSessionModelOnboarding = deriveModelOnboardingState(selectedModelRuntime, {
-    provider: resolvedSessionProvider,
-    modelId: resolvedSessionModelId,
-    unavailable: selectedSession?.config?.modelUnavailable === true,
-  });
+  const newThreadThinkingOptions = thinkingOptionsFor(newThreadRuntime, resolvedNewThreadProvider, resolvedNewThreadModelId);
+  const resolvedNewThreadThinkingLevel = usableThinkingLevel(
+    newThreadThinkingOptions,
+    newThreadThinkingLevel ?? newThreadRuntime?.settings.defaultThinkingLevel,
+  );
+  const selectedSessionModelOnboarding = {
+    ...deriveModelOnboardingState(selectedModelRuntime, {
+      provider: resolvedSessionProvider,
+      modelId: resolvedSessionModelId,
+      unavailable: selectedSession?.config?.modelUnavailable === true,
+    }),
+    ...(isModelUnknown ? { unselectedModelLabel: "Opening…", notice: undefined } : {}),
+  };
   const newThreadModelOnboarding = deriveModelOnboardingState(newThreadRuntime, {
     provider: resolvedNewThreadProvider,
     modelId: resolvedNewThreadModelId,
   });
-  const [attachmentsClearedOnSubmit, setAttachmentsClearedOnSubmit] = useState(false);
-  const composerAttachments = attachmentsClearedOnSubmit ? [] : (snapshot?.composerAttachments ?? []);
+  const composerAttachments = (snapshot?.composerAttachments ?? []).filter(({ id }) => !sentAttachmentIds.includes(id));
   const queuedComposerMessages = snapshot?.queuedComposerMessages ?? [];
   const editingQueuedMessageId = snapshot?.editingQueuedMessageId;
   // Compaction (automatic inside a run, or manual) takes precedence over the generic working label.
@@ -565,9 +601,11 @@ export default function App() {
     compactingSince ?? (selectedSession?.status === "running" ? selectedSession.runningSince : undefined),
     compactingSince ? "Compacting conversation" : "Working",
   );
-  const selectedSessionKey = selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
-  // Half a preset would send a message with the wrong model or level, and a thread pi is still opening can't take one. It stays in the box.
-  const sendingHeld = applyingPresetTo === selectedSessionKey || Boolean(snapshot?.openingSessions.includes(selectedSessionKey));
+  // It would go out with the wrong model or without its files, and a thread pi is still opening can't take one. It stays in the box.
+  const sendingHeld = isOpeningSession || changingModelIn.includes(selectedSessionKey) || readingFilesFor.includes(selectedSessionKey);
+  const newThreadHeld = readingFilesFor.includes(NEW_THREAD_KEY);
+  // The box still holds the thread he has just left until the effect below has run.
+  const composerDraft = box.key === selectedSessionKey ? box.text : (snapshot?.composerDraft ?? "");
   const isTerminalVisibleForSelectedThread = Boolean(selectedSessionKey) && openTerminalSessionKey === selectedSessionKey;
   const isTerminalTakeoverForSelectedThread = Boolean(selectedSessionKey) && takeoverTerminalSessionKey === selectedSessionKey;
   const activeTranscript =
@@ -607,7 +645,6 @@ export default function App() {
   const displayedSessionTitle = selectedExtensionUi?.title ?? selectedSession?.title ?? "";
   const activeExtensionDialog = selectedExtensionUi?.pendingDialogs[0];
   const isSelectedExtensionDockExpanded = dockExpandedBySession[selectedSessionKey] ?? false;
-  const persistedComposerDraft = snapshot?.composerDraft ?? "";
   const threadGroups = useMemo(
     () => (snapshot ? buildThreadGroups(snapshot) : []),
     [snapshot?.workspaces, snapshot?.worktreesByWorkspace, snapshot?.workspaceOrder],
@@ -645,6 +682,40 @@ export default function App() {
     exactBottomRestoreSessionKeyRef.current = nextSessionKey;
     deferredPinnedBottomAlignmentRef.current = false;
     pendingPinnedBottomBehaviorRef.current = "auto";
+  };
+  const setComposerDraft = useCallback((value: SetStateAction<string>) => {
+    setBox((current) => {
+      const text = typeof value === "function" ? value(current.text) : value;
+      return text === current.text ? current : { ...current, text, edited: true };
+    });
+  }, []);
+  const holdSending = (change: Promise<DesktopAppState>): Promise<DesktopAppState> => {
+    setChangingModelIn((keys) => [...keys, selectedSessionKey]);
+    return change.finally(() => setChangingModelIn((keys) => withoutOne(keys, selectedSessionKey)));
+  };
+  /** What he sends leaves the box at once, and the answer doesn't touch the box: he may be typing the next message or be in another thread by then. */
+  const sendFromBox = (text: string, deliverAs: "steer" | "followUp" = "followUp") => {
+    if (!api || !selectedWorkspace || !selectedSession) {
+      return;
+    }
+    const target = { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id };
+    const command = parseComposerCommand(text)?.type;
+    // A host command such as /status keeps the attachments, so only a message hides them.
+    const attachmentIds = composerAttachments.map(({ id }) => id);
+    const sentIds = command ? [] : attachmentIds;
+    setBox({ key: selectedSessionKey, target, text: "", edited: false, seen: box.seen });
+    setSentAttachmentIds((ids) => [...ids, ...sentIds]);
+    setRefusedFilesBySession(({ [selectedSessionKey]: _settled, ...others }) => others);
+    const answer = updateSnapshot(api, setSnapshot, () =>
+      api.submitComposer(text, { deliverAs, attachmentIds, seen: box.seen }, target),
+    );
+    void (command === "model" || command === "thinking" ? holdSending(answer) : answer)
+      .catch(() => {
+        setBox((current) =>
+          current.key === selectedSessionKey ? { ...current, text: joinDrafts(text, current.text), edited: true } : current,
+        );
+      })
+      .finally(() => setSentAttachmentIds((ids) => ids.filter((id) => !sentIds.includes(id))));
   };
   const updateNewThreadPrompt = useCallback((value: SetStateAction<string>) => {
     setNewThreadComposerError(undefined);
@@ -840,8 +911,8 @@ export default function App() {
 
   const handleViewFileInDiff = useCallback((path: string) => {
     setShowDiffPanel(true);
-    setDiffFileRequest({ path, nonce: Date.now() });
-  }, []);
+    setDiffFileRequest({ path, nonce: Date.now(), sessionKey: selectedSessionKey });
+  }, [selectedSessionKey]);
 
   const toggleDiffPanel = useCallback(() => {
     const pane = timelinePaneRef.current;
@@ -968,6 +1039,7 @@ export default function App() {
     setComposerDraft,
     selectedRuntime,
     selectedModelRuntime,
+    thinkingOptions: thinkingOptionsFor(selectedModelRuntime, resolvedSessionProvider, resolvedSessionModelId),
     sessionCommands: selectedSessionCommands,
     commandCompatibility: selectedWorkspaceCommandCompatibility,
     selectedSessionKey,
@@ -981,14 +1053,14 @@ export default function App() {
     updateSnapshot,
     allowTreeCommand: snapshot?.driverCapabilities.tree !== false,
     allowCompactCommand: snapshot?.driverCapabilities.compact !== false,
+    onSubmitCommand: sendFromBox,
+    holdSending,
     onRunTreeCommand: openTreeModal,
     onSelectLoginProvider: (providerId) => {
       if (!selectedWorkspace) {
         return;
       }
-      startProviderLogin(selectedWorkspace.id, providerId, (state) => {
-        setComposerDraft(state.composerDraft);
-      });
+      startProviderLogin(selectedWorkspace.id, providerId);
     },
   });
 
@@ -1005,6 +1077,7 @@ export default function App() {
     setComposerDraft: updateNewThreadPrompt,
     selectedRuntime: newThreadRuntime,
     selectedModelRuntime: newThreadRuntime,
+    thinkingOptions: newThreadThinkingOptions,
     sessionCommands: [],
     commandCompatibility: [],
     selectedSessionKey: `new-thread:${newThreadWorkspace?.id ?? ""}`,
@@ -1016,8 +1089,7 @@ export default function App() {
     focusComposer: focusNewThreadComposer,
     openSettings,
     updateSnapshot,
-    allowTreeCommand: false,
-    immediateCommandMode: "prefill",
+    allowSessionCommands: false,
     onSelectModelOption: (provider, modelId) => {
       setNewThreadProvider(provider);
       setNewThreadModelId(modelId);
@@ -1056,34 +1128,50 @@ export default function App() {
       return;
     }
 
+    const seen = Math.max(box.seen, snapshot.composerDraftChanges.at(-1)?.id ?? 0);
     if (hydratedComposerSessionKeyRef.current !== selectedSessionKey) {
       hydratedComposerSessionKeyRef.current = selectedSessionKey;
       handledComposerSyncNonceRef.current = snapshot.composerDraftSyncNonce;
-      setComposerDraft(snapshot.composerDraft);
+      setBox({
+        key: selectedSessionKey,
+        ...(selectedWorkspace && selectedSession ? { target: { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id } } : {}),
+        text: snapshot.composerDraft,
+        edited: false,
+        seen,
+      });
       return;
     }
 
-    if (snapshot.composerDraftSyncNonce === handledComposerSyncNonceRef.current) {
+    const changes = snapshot.composerDraftChanges.filter(({ id, sessionKey }) => sessionKey === selectedSessionKey && id > box.seen);
+    if (snapshot.composerDraftSyncNonce === handledComposerSyncNonceRef.current && changes.length === 0) {
       return;
     }
 
+    const isNewDraft = snapshot.composerDraftSyncNonce !== handledComposerSyncNonceRef.current;
     handledComposerSyncNonceRef.current = snapshot.composerDraftSyncNonce;
     // A "selection" sync reaching here re-selected the thread already in the box (a switch to another
-    // thread takes the branch above). The box holds newer text than the saved draft, so keep it.
+    // thread takes the branch above). The box holds newer text than the saved draft, so keep it, and save it
+    // again if something else was saved meanwhile.
     if (
+      !isNewDraft ||
       snapshot.composerDraftSyncSource === "persist" ||
       snapshot.composerDraftSyncSource === "state" ||
       snapshot.composerDraftSyncSource === "selection"
     ) {
+      setBox((current) => {
+        const text = changes.reduce(changeDraft, current.text);
+        return { ...current, text, edited: text !== "" && text !== snapshot.composerDraft, seen };
+      });
       return;
     }
 
-    setComposerDraft(snapshot.composerDraft);
+    setBox((current) => ({ ...current, text: snapshot.composerDraft, edited: false, seen }));
   }, [
     selectedSessionKey,
     snapshot?.composerDraft,
     snapshot?.composerDraftSyncNonce,
     snapshot?.composerDraftSyncSource,
+    snapshot?.composerDraftChanges,
   ]);
 
   useEffect(() => {
@@ -1154,6 +1242,18 @@ export default function App() {
     setPendingNewThreadWorkspaceId("");
   }, [pendingNewThreadWorkspaceId, rootWorkspaceOptions, snapshot, visibleWorkspaces]);
 
+  // Read by listeners that outlive a render.
+  const newThreadHasDraftRef = useRef(false);
+  newThreadHasDraftRef.current = Boolean(newThreadPrompt.trim() || newThreadAttachments.length > 0 || newThreadHeld);
+  const clearNewThreadDraft = () => {
+    setNewThreadEnvironment("local");
+    setNewThreadPrompt("");
+    setNewThreadAttachments([]);
+    setNewThreadProvider(undefined);
+    setNewThreadModelId(undefined);
+    setNewThreadThinkingLevel(undefined);
+  };
+  /** What he has written or attached stays, with the model he chose, until it is sent; only the folder changes. */
   const resetNewThreadSurface = (workspaceId?: string) => {
     const nextWorkspaceId =
       (workspaceId && (
@@ -1166,12 +1266,9 @@ export default function App() {
     if (nextWorkspaceId) {
       setNewThreadRootWorkspaceId(nextWorkspaceId);
     }
-    setNewThreadEnvironment("local");
-    setNewThreadPrompt("");
-    setNewThreadAttachments([]);
-    setNewThreadProvider(undefined);
-    setNewThreadModelId(undefined);
-    setNewThreadThinkingLevel(undefined);
+    if (!newThreadHasDraftRef.current) {
+      clearNewThreadDraft();
+    }
     setNewThreadComposerError(undefined);
   };
 
@@ -1261,17 +1358,16 @@ export default function App() {
     });
     const removeClipboardImageListener = window.piApp?.onClipboardImagePasted?.(handlePastedClipboardImage);
     const handleNativeAttachments = (event: Event) => {
-      const attachments = (event as CustomEvent<ComposerAttachment[]>).detail ?? [];
-      if (attachments.length === 0) {
-        return;
-      }
-      handleNativeComposerAttachments(attachments);
+      const inNewThread = document.activeElement === newThreadComposerRef.current || snapshot?.activeView === "new-thread";
+      (inNewThread ? takeNewThreadFiles : takeFiles)((event as CustomEvent<Promise<ReadAttachments>>).detail);
     };
     window.addEventListener(NATIVE_ATTACHMENTS_EVENT, handleNativeAttachments);
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      // On a Mac, Ctrl+F, Ctrl+D and the like move through the text or delete in it.
+      const modifier = event.metaKey || (event.ctrlKey && api?.platform !== "darwin");
       if (isEventInsideTerminal(event)) {
         const command = getDesktopCommandFromShortcut({
-          modifier: event.metaKey || event.ctrlKey,
+          modifier,
           shift: event.shiftKey,
           key: event.key,
           code: event.code,
@@ -1283,7 +1379,7 @@ export default function App() {
         return;
       }
       // Cmd+F toggles thread search
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && !event.shiftKey) {
+      if (modifier && event.key.toLowerCase() === "f" && !event.shiftKey) {
         event.preventDefault();
         if (threadSearch.isOpen) {
           threadSearch.close();
@@ -1293,13 +1389,13 @@ export default function App() {
         return;
       }
       // Cmd+D toggles diff panel
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d" && !event.shiftKey) {
+      if (modifier && event.key.toLowerCase() === "d" && !event.shiftKey) {
         event.preventDefault();
         toggleDiffPanel();
         return;
       }
       const command = getDesktopCommandFromShortcut({
-        modifier: event.metaKey || event.ctrlKey,
+        modifier,
         shift: event.shiftKey,
         key: event.key,
         code: event.code,
@@ -1317,6 +1413,7 @@ export default function App() {
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [
+    selectedSessionKey,
     selectedWorkspace?.id,
     selectedWorkspace?.rootWorkspaceId,
     threadSearch,
@@ -1358,6 +1455,11 @@ export default function App() {
     selectedSessionKey,
     snapshot?.activeView,
   ]);
+
+  // Its marks and its count belong to the thread he has left.
+  useEffect(() => {
+    threadSearch.close();
+  }, [selectedSessionKey]);
 
   useEffect(() => {
     setTreeModalState((current) =>
@@ -1402,19 +1504,17 @@ export default function App() {
     previousActiveViewRef.current = snapshot.activeView;
   }, [schedulePinnedBottomRealignment, selectedSession, selectedWorkspace?.id, snapshot, visibleWorkspaces, newThreadRootWorkspaceId]);
 
+  // At once, not after a pause: the thread may be archived, or the app closed, right after the last key.
   useEffect(() => {
-    if (!api || composerDraft === persistedComposerDraft) {
-      return undefined;
+    if (!api || !box.edited || !box.target) {
+      return;
     }
-
-    const timeout = window.setTimeout(() => {
-      void api.updateComposerDraft(composerDraft);
-    }, 350);
-
-    return () => {
-      window.clearTimeout(timeout);
-    };
-  }, [api, composerDraft, persistedComposerDraft, setSnapshot]);
+    void api.updateComposerDraft(box.text, box.target, box.seen);
+    setRefusedFilesBySession((current) => {
+      const { [box.key]: settled, ...others } = current;
+      return settled ? others : current;
+    });
+  }, [api, box]);
 
   useLayoutEffect(() => {
     const composer = composerRef.current;
@@ -1565,6 +1665,7 @@ export default function App() {
   ) : null;
 
   const setActiveView = (view: AppView) => {
+    setOpenFolderError(undefined);
     void updateSnapshot(api, setSnapshot, () => api.setActiveView(view));
   };
 
@@ -1602,10 +1703,11 @@ export default function App() {
     if (isNoRepositoryWorkspace(rootWorkspaceOptions.find((workspace) => workspace.id === workspaceId))) {
       setNewThreadEnvironment("local");
     }
-    setNewThreadAttachments([]);
-    setNewThreadProvider(undefined);
-    setNewThreadModelId(undefined);
-    setNewThreadThinkingLevel(undefined);
+    if (!newThreadHasDraftRef.current) {
+      setNewThreadProvider(undefined);
+      setNewThreadModelId(undefined);
+      setNewThreadThinkingLevel(undefined);
+    }
     setNewThreadComposerError(undefined);
   };
 
@@ -1623,7 +1725,7 @@ export default function App() {
 
     const hasComposerInput = composerDraft.trim().length > 0 || composerAttachments.length > 0;
     if (selectedSession.status === "running" && !hasComposerInput) {
-      void updateSnapshot(api, setSnapshot, () => api.cancelCurrentRun());
+      void updateSnapshot(api, setSnapshot, () => api.cancelCurrentRun(box.target));
       return;
     }
 
@@ -1657,31 +1759,15 @@ export default function App() {
       return;
     }
 
-    const previousDraft = composerDraft;
-    const command = parseComposerCommand(previousDraft)?.type;
-    setComposerDraft("");
-    // A host command such as /status keeps the attachments (finishComposerCommand), so only a message hides them.
-    setAttachmentsClearedOnSubmit(command === undefined);
-    void (async () => {
-      const nextState = await updateSnapshot(api, setSnapshot, () =>
-        api.submitComposer(previousDraft, selectedSession.status === "running" ? { deliverAs: options.deliverAs ?? "followUp" } : undefined),
-      );
-      // pi may take seconds over a model or level. What he has typed since then stays; a refused command comes back into an empty box.
-      if (command === "model" || command === "thinking") setComposerDraft((current) => current || (nextState.lastError ? nextState.composerDraft : ""));
-      else setComposerDraft(nextState.composerDraft);
-      setAttachmentsClearedOnSubmit(false);
-    })().catch(() => {
-      setComposerDraft(previousDraft);
-      setAttachmentsClearedOnSubmit(false);
-    });
+    sendFromBox(composerDraft, options.deliverAs);
   };
 
   const handlePickAttachments = () => {
-    void updateSnapshot(api, setSnapshot, () => api.pickComposerAttachments());
+    takeFiles(api.pickComposerAttachments());
   };
 
   const handleRemoveAttachment = (attachmentId: string) => {
-    void updateSnapshot(api, setSnapshot, () => api.removeComposerAttachment(attachmentId));
+    void updateSnapshot(api, setSnapshot, () => api.removeComposerAttachment(attachmentId, box.target));
   };
 
   const handleEditQueuedMessage = (messageId: string) => {
@@ -1705,12 +1791,7 @@ export default function App() {
   };
 
   const handleNewThreadAddAttachments = (files: File[]) => {
-    void readComposerAttachmentsFromFiles(files).then((attachments) => {
-      if (attachments.length === 0) {
-        return;
-      }
-      setNewThreadAttachments((current) => [...current, ...attachments]);
-    });
+    takeNewThreadFiles(readComposerAttachmentsFromFiles(files));
   };
 
   const handleNewThreadRemoveAttachment = (attachmentId: string) => {
@@ -1719,84 +1800,49 @@ export default function App() {
 
   const handleImagePaste = (
     event: ClipboardEvent<HTMLDivElement>,
-    onFiles: (files: File[]) => void,
-    onNativeAttachments?: (attachments: readonly ComposerAttachment[]) => void,
+    onFiles: (reading: Promise<ReadAttachments>) => void,
   ) => {
     if (hasFilesInDataTransfer(event.clipboardData)) {
       event.preventDefault();
       const captured = extractAttachableClipboardFiles(event.clipboardData);
-      void requestNativeClipboardFiles().then((nativeFiles) => {
-        if (nativeFiles.length > 0) {
-          onNativeAttachments?.(nativeFiles);
-          return;
-        }
-        if (captured.length > 0) {
-          onFiles(captured);
-        }
-      });
+      onFiles(
+        requestNativeClipboardFiles().then((native) =>
+          native && (native.attachments.length > 0 || native.refused.length > 0) ? native : readComposerAttachmentsFromFiles(captured),
+        ),
+      );
       return;
     }
     if (!clipboardLooksLikeImage(event.clipboardData) || clipboardHasPlainText(event.clipboardData)) {
       return;
     }
     event.preventDefault();
-    void requestNativeClipboardImage().then((clipboardImage) => {
-      if (clipboardImage) {
-        onNativeAttachments?.([clipboardImage]);
-      }
-    });
+    onFiles(requestNativeClipboardImage().then((image) => ({ attachments: image ? [image] : [], refused: [] })));
   };
 
-  const handleAttachmentDrop = (event: DragEvent<HTMLDivElement>, onFiles: (files: File[]) => void) => {
+  const handleAttachmentDrop = (event: DragEvent<HTMLDivElement>, onFiles: (reading: Promise<ReadAttachments>) => void) => {
     event.preventDefault();
     const files = extractFilesFromDataTransfer(event.dataTransfer);
     if (files.length === 0) {
       return;
     }
-    onFiles(files);
+    onFiles(readComposerAttachmentsFromFiles(files));
   };
 
   const handleComposerPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    handleImagePaste(
-      event,
-      (files) => {
-        void addAttachmentsToSessionComposer(files);
-      },
-      (attachments) => {
-        if (!api) {
-          return;
-        }
-        void updateSnapshot(api, setSnapshot, () => api.addComposerAttachments(attachments));
-      },
-    );
+    handleImagePaste(event, takeFiles);
   };
 
   const handleNewThreadComposerPaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    handleImagePaste(event, handleNewThreadAddAttachments, (attachments) => {
-      setNewThreadAttachments((current) => [...current, ...attachments]);
-    });
+    handleImagePaste(event, takeNewThreadFiles);
   };
 
   const handleComposerDrop = (event: DragEvent<HTMLDivElement>) => {
-    handleAttachmentDrop(event, (files) => {
-      void addAttachmentsToSessionComposer(files);
-    });
+    handleAttachmentDrop(event, takeFiles);
   };
 
   const handleNewThreadComposerDrop = (event: DragEvent<HTMLDivElement>) => {
-    handleAttachmentDrop(event, handleNewThreadAddAttachments);
+    handleAttachmentDrop(event, takeNewThreadFiles);
   };
-
-  async function addAttachmentsToSessionComposer(files: File[]) {
-    if (!api) {
-      return;
-    }
-    const valid = await readComposerAttachmentsFromFiles(files);
-    if (valid.length === 0) {
-      return;
-    }
-    void updateSnapshot(api, setSnapshot, () => api.addComposerAttachments(valid));
-  }
 
   const handleClipboardImageShortcut = (
     event: KeyboardEvent<HTMLTextAreaElement>,
@@ -1816,47 +1862,83 @@ export default function App() {
     return true;
   };
 
-  function handleNativeComposerAttachments(attachments: readonly ComposerAttachment[]) {
-    const activeElement = document.activeElement;
-    if (activeElement === newThreadComposerRef.current || snapshot?.activeView === "new-thread") {
-      setNewThreadAttachments((current) => [...current, ...attachments]);
+  /** That box sends nothing until its files are read, well or badly. Of files read at the same time each refusal is shown. */
+  function readFilesFor(
+    key: string,
+    reading: Promise<ReadAttachments>,
+    setRefusals: (change: (shown: string | undefined) => string | undefined) => void,
+    attach: (attachments: ReadAttachments["attachments"]) => Promise<unknown> | void,
+  ) {
+    if (!readingFilesFor.includes(key)) {
+      setRefusals(() => undefined);
+    }
+    setReadingFilesFor((keys) => [...keys, key]);
+    void reading
+      .catch((error) => ({ attachments: [], refused: [formatUiError(error)] }))
+      .then(({ attachments, refused }) => {
+        if (refused.length > 0) {
+          setRefusals((shown) => [...(shown ? [shown] : []), ...refused].join(" "));
+        }
+        return attachments.length > 0 ? attach(attachments) : undefined;
+      })
+      .finally(() => setReadingFilesFor((keys) => withoutOne(keys, key)));
+  }
+
+  /** They go to the thread on screen now, wherever he is by the time they are read. */
+  function takeFiles(reading: Promise<ReadAttachments>) {
+    if (!api || !selectedWorkspace || !selectedSession) {
       return;
     }
-    if (!api) {
+    const target = { workspaceId: selectedWorkspace.id, sessionId: selectedSession.id };
+    readFilesFor(
+      selectedSessionKey,
+      reading,
+      (change) => setRefusedFilesBySession((current) => ({ ...current, [selectedSessionKey]: change(current[selectedSessionKey]) ?? "" })),
+      (attachments) => updateSnapshot(api, setSnapshot, () => api.addComposerAttachments(attachments, target)),
+    );
+  }
+
+  function takeNewThreadFiles(reading: Promise<ReadAttachments>) {
+    if (startingThreadRef.current) {
       return;
     }
-    void updateSnapshot(api, setSnapshot, () => api.addComposerAttachments(attachments));
+    readFilesFor(
+      NEW_THREAD_KEY,
+      reading,
+      (change) => {
+        setNewThreadComposerError(change);
+        setNewThreadComposerErrorDetail(undefined);
+      },
+      (attachments) => setNewThreadAttachments((current) => [...current, ...attachments]),
+    );
   }
 
   function handlePastedClipboardImage(clipboardImage: ComposerImageAttachment) {
     const activeElement = document.activeElement;
+    const read = Promise.resolve({ attachments: [clipboardImage], refused: [] });
     if (activeElement === composerRef.current) {
-      if (!api) {
-        return;
-      }
-      void updateSnapshot(api, setSnapshot, () => api.addComposerAttachments([clipboardImage]));
+      takeFiles(read);
       return;
     }
 
     if (activeElement === newThreadComposerRef.current) {
-      setNewThreadAttachments((current) => [...current, clipboardImage]);
+      takeNewThreadFiles(read);
     }
   }
 
   const switchSessionModel = (
     call: "setSessionModel" | "continueWithModel",
-    [provider, modelId, level]: readonly [provider: string, modelId: string, level?: string],
-    holdsMessages: boolean,
+    provider: string,
+    modelId: string,
+    level?: string,
   ) => {
     if (!selectedWorkspace || !selectedSession) {
       return;
     }
     setSwitchingModel(true);
-    setApplyingPresetTo(holdsMessages ? selectedSessionKey : "");
-    return updateSnapshot(api, setSnapshot, () => api[call](selectedWorkspace.id, selectedSession.id, provider, modelId, level)).finally(() => {
-      setSwitchingModel(false);
-      setApplyingPresetTo("");
-    });
+    return holdSending(
+      updateSnapshot(api, setSnapshot, () => api[call](selectedWorkspace.id, selectedSession.id, provider, modelId, level)),
+    ).finally(() => setSwitchingModel(false));
   };
 
   /** A /model or /thinking in the box at the pick is used up by it, if the pick worked and he has left the thread and the box as they were. */
@@ -1867,13 +1949,12 @@ export default function App() {
     };
   };
 
-  /** With a level it is a preset: the thread sends nothing until both are set. */
   const handleSetSessionModel = (provider: string, modelId: string, presetLevel?: string) => {
-    void switchSessionModel("setSessionModel", [provider, modelId, presetLevel], Boolean(presetLevel))?.then(useUpTypedCommand("model"));
+    void switchSessionModel("setSessionModel", provider, modelId, presetLevel)?.then(useUpTypedCommand("model"));
   };
 
   const handleContinueWithModel = (provider: string, modelId: string, presetLevel?: string) => {
-    void switchSessionModel("continueWithModel", [provider, modelId, presetLevel], true);
+    void switchSessionModel("continueWithModel", provider, modelId, presetLevel);
   };
 
   const handleSetModelPresets = (presets: readonly ModelPreset[]) => {
@@ -1886,11 +1967,13 @@ export default function App() {
     if (!selectedWorkspace || !selectedSession) {
       return;
     }
-    void updateSnapshot(api, setSnapshot, () =>
-      api.setSessionThinkingLevel(
-        selectedWorkspace.id,
-        selectedSession.id,
-        level as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
+    void holdSending(
+      updateSnapshot(api, setSnapshot, () =>
+        api.setSessionThinkingLevel(
+          selectedWorkspace.id,
+          selectedSession.id,
+          level as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
+        ),
       ),
     ).then(useUpTypedCommand("thinking"));
   };
@@ -1899,14 +1982,14 @@ export default function App() {
     if (!settingsWorkspace) {
       return;
     }
-    void updateSnapshot(api, setSnapshot, () => api.setDefaultModel(settingsWorkspace.id, provider, modelId));
+    void updateSnapshot(api, setSnapshot, () => api.setDefaultModel(settingsWorkspace.id, provider, modelId, snapshot.modelSettingsScopeMode));
   };
 
   const handleSetThinkingLevel = (thinkingLevel: RuntimeSnapshot["settings"]["defaultThinkingLevel"]) => {
     if (!settingsWorkspace) {
       return;
     }
-    void updateSnapshot(api, setSnapshot, () => api.setDefaultThinkingLevel(settingsWorkspace.id, thinkingLevel));
+    void updateSnapshot(api, setSnapshot, () => api.setDefaultThinkingLevel(settingsWorkspace.id, thinkingLevel, snapshot.modelSettingsScopeMode));
   };
 
   const handleToggleSkillCommands = (enabled: boolean) => {
@@ -1923,11 +2006,10 @@ export default function App() {
     void updateSnapshot(api, setSnapshot, () => api.setAutoCompaction(settingsWorkspace.id, enabled));
   };
 
-  const handleSetScopedModelPatterns = (patterns: readonly string[]) => {
-    if (!settingsWorkspace) {
-      return;
+  const handleSetScopedModelPatterns = async (patterns: readonly string[]) => {
+    if (settingsWorkspace) {
+      await updateSnapshot(api, setSnapshot, () => api.setScopedModelPatterns(settingsWorkspace.id, patterns, snapshot.modelSettingsScopeMode));
     }
-    void updateSnapshot(api, setSnapshot, () => api.setScopedModelPatterns(settingsWorkspace.id, patterns));
   };
 
   const handleSetModelSettingsScopeMode = (mode: "app-global" | "per-repo") => {
@@ -1973,11 +2055,16 @@ export default function App() {
     void updateSnapshot(api, setSnapshot, () => api.setSkillEnabled(skillsWorkspace.id, filePath, enabled));
   };
 
+  const openFolder = (open: () => Promise<void>) => {
+    setOpenFolderError(undefined);
+    open().catch((error: unknown) => setOpenFolderError(formatUiError(error)));
+  };
+
   const handleOpenSkillFolder = (filePath: string) => {
     if (!skillsWorkspace) {
       return;
     }
-    void api.openSkillInFinder(skillsWorkspace.id, filePath);
+    openFolder(() => api.openSkillInFinder(skillsWorkspace.id, filePath));
   };
 
   const handleToggleExtension = (filePath: string, enabled: boolean) => {
@@ -1991,7 +2078,7 @@ export default function App() {
     if (!extensionsWorkspace) {
       return;
     }
-    void api.openExtensionInFinder(extensionsWorkspace.id, filePath);
+    openFolder(() => api.openExtensionInFinder(extensionsWorkspace.id, filePath));
   };
 
   const handleTrySkill = (command: string) => {
@@ -2050,14 +2137,7 @@ export default function App() {
   const handleSelectSession = (target: { workspaceId: string; sessionId: string }) => {
     setOpenTerminalSessionKey("");
     setTakeoverTerminalSessionKey("");
-    // Save text typed in the last 350 ms (before the debounced save) for the thread being left.
-    const unsavedDraft = composerDraft !== persistedComposerDraft ? composerDraft : undefined;
-    void updateSnapshot(api, setSnapshot, async () => {
-      if (unsavedDraft !== undefined) {
-        await api.updateComposerDraft(unsavedDraft);
-      }
-      return api.selectSession(target);
-    }).then(() => {
+    void updateSnapshot(api, setSnapshot, () => api.selectSession(target)).then(() => {
       focusComposer();
     });
   };
@@ -2095,6 +2175,9 @@ export default function App() {
   };
 
   const handleStartThread = () => {
+    if (startingThreadRef.current || newThreadHeld) {
+      return;
+    }
     if (!newThreadRootWorkspaceId || (!newThreadPrompt.trim() && newThreadAttachments.length === 0)) {
       return;
     }
@@ -2106,8 +2189,11 @@ export default function App() {
       setNewThreadComposerError(treeCommand.message);
       return;
     }
-    if (treeCommand?.type === "tree") {
-      setNewThreadComposerError("/tree is only available inside an existing session.");
+    // A prompt template or skill of the same name is his own, and goes to pi.
+    const commandError = hasRuntimeSlashCommand(newThreadPrompt, newThreadRuntime, []) ? undefined : firstMessageCommandError(newThreadPrompt);
+    if (commandError) {
+      setNewThreadComposerError(commandError);
+      setNewThreadComposerErrorDetail(undefined);
       return;
     }
     const modelConfig = {
@@ -2125,23 +2211,24 @@ export default function App() {
     wsMenu.expandWorkspace(newThreadRootWorkspaceId);
     setNewThreadComposerError(undefined);
     setNewThreadComposerErrorDetail(undefined);
+    startingThreadRef.current = true;
     setStartingThread(true);
+    const threadsBefore = new Set(snapshot.workspaces.flatMap(({ sessions }) => sessions.map(({ id }) => id)));
     void updateSnapshot(api, setSnapshot, () => api.startThread(input))
       .then((next) => {
-        // A failed start resolves with the error in state, so only a real thread clears the draft.
-        if (next?.lastError) {
+        // A failed start resolves with the error in state, so only a real thread clears the draft. The error alone
+        // doesn't tell: he may be in another thread by now, one with a red line of its own.
+        if (!next.workspaces.some(({ sessions }) => sessions.some(({ id }) => !threadsBefore.has(id)))) {
           setNewThreadComposerError(next.lastError);
           setNewThreadComposerErrorDetail(next.lastErrorDetail);
           return;
         }
-        setNewThreadPrompt("");
-        setNewThreadAttachments([]);
-        setNewThreadProvider(undefined);
-        setNewThreadModelId(undefined);
-        setNewThreadThinkingLevel(undefined);
-        setNewThreadEnvironment("local");
+        clearNewThreadDraft();
       })
-      .finally(() => setStartingThread(false));
+      .finally(() => {
+        startingThreadRef.current = false;
+        setStartingThread(false);
+      });
   };
 
   const handleTimelineScroll = () => {
@@ -2185,7 +2272,7 @@ export default function App() {
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (handleClipboardImageShortcut(event, (clipboardImage) => {
-      void updateSnapshot(api, setSnapshot, () => api.addComposerAttachments([clipboardImage]));
+      takeFiles(Promise.resolve({ attachments: [clipboardImage], refused: [] }));
     })) {
       return;
     }
@@ -2230,7 +2317,10 @@ export default function App() {
 
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && selectedSession?.status === "running") {
       event.preventDefault();
-      submitComposerDraft({ deliverAs: (event.metaKey || event.ctrlKey) ? "steer" : "followUp" });
+      // Stopping takes the button; an Enter too many must not end the run.
+      if (composerDraft.trim() || composerAttachments.length > 0) {
+        submitComposerDraft({ deliverAs: (event.metaKey || event.ctrlKey) ? "steer" : "followUp" });
+      }
       return;
     }
 
@@ -2250,8 +2340,12 @@ export default function App() {
   };
 
   const handleNewThreadComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (startingThread) {
+      return;
+    }
+
     if (handleClipboardImageShortcut(event, (clipboardImage) => {
-      setNewThreadAttachments((current) => [...current, clipboardImage]);
+      takeNewThreadFiles(Promise.resolve({ attachments: [clipboardImage], refused: [] }));
     })) {
       return;
     }
@@ -2304,8 +2398,12 @@ export default function App() {
           activeNavId={settingsSection}
           navItems={settingsNav}
           onBack={() => setActiveView("threads")}
-          onSelectNav={(section) => setSettingsSection(section as SettingsSection)}
-          {...(settingsSection === "providers" && snapshot.lastError ? { lastError: snapshot.lastError } : {})}
+          onSelectNav={(section) => {
+            setSettingsSection(section as SettingsSection);
+            // A line about the last section goes.
+            if (snapshot.lastError) setActiveView("settings");
+          }}
+          lastError={snapshot.lastError}
           testId="settings-surface"
           title="Settings"
         >
@@ -2365,7 +2463,7 @@ export default function App() {
 
   if (snapshot.activeView === "skills") {
     return (
-      <SecondarySurface lastError={snapshot.lastError} onBack={() => setActiveView("threads")} testId="skills-surface" title="Skills">
+      <SecondarySurface lastError={openFolderError ?? snapshot.lastError} onBack={() => setActiveView("threads")} testId="skills-surface" title="Skills">
         <div className="surface-toolbar">
           <label className="surface-toolbar__field">
             <span>Workspace</span>
@@ -2407,7 +2505,7 @@ export default function App() {
 
   if (snapshot.activeView === "extensions") {
     return (
-      <SecondarySurface lastError={snapshot.lastError} onBack={() => setActiveView("threads")} testId="extensions-surface" title="Extensions">
+      <SecondarySurface lastError={openFolderError ?? snapshot.lastError} onBack={() => setActiveView("threads")} testId="extensions-surface" title="Extensions">
         <div className="surface-toolbar">
           <label className="surface-toolbar__field">
             <span>Workspace</span>
@@ -2530,10 +2628,11 @@ export default function App() {
               environment={newThreadEnvironment}
               prompt={newThreadPrompt}
               attachments={newThreadAttachments}
-              lastError={newThreadComposerError}
-              lastErrorDetail={newThreadComposerErrorDetail}
+              lastError={newThreadComposerError ?? snapshot.lastError}
+              lastErrorDetail={newThreadComposerError ? newThreadComposerErrorDetail : snapshot.lastErrorDetail}
               worktreesUnsupported={snapshot.driverCapabilities.worktrees === false}
               starting={startingThread}
+              held={newThreadHeld}
               provider={resolvedNewThreadProvider}
               modelId={resolvedNewThreadModelId}
               thinkingLevel={resolvedNewThreadThinkingLevel}
@@ -2577,12 +2676,14 @@ export default function App() {
               }}
               onSelectMention={newThreadMentionMenu.insertMention}
               onAddAttachments={handleNewThreadAddAttachments}
+              onPickAttachments={takeNewThreadFiles}
               onRemoveAttachment={handleNewThreadRemoveAttachment}
               onSubmit={handleStartThread}
             />
           ) : (
             <section className="canvas canvas--empty">
               <div className="empty-panel">
+                <EmptyPanelError message={snapshot.lastError} />
                 <div className="session-header__eyebrow">Workspace</div>
                 <h1>Open a folder to start</h1>
                 <p>Add a project folder before creating a new thread.</p>
@@ -2672,8 +2773,8 @@ export default function App() {
               onSubmitSteer={() => submitComposerDraft({ deliverAs: "steer" })}
               runningLabel={runningLabel}
               selectedSession={selectedSession}
-              lastError={snapshot.lastError}
-              lastErrorDetail={snapshot.lastErrorDetail}
+              lastError={refusedFilesBySession[selectedSessionKey] || snapshot.lastError}
+              lastErrorDetail={refusedFilesBySession[selectedSessionKey] ? undefined : snapshot.lastErrorDetail}
               selectedSlashCommand={slashMenu.activeSlashOptionCommand ?? slashMenu.selectedSlashCommand}
               selectedSlashOption={slashMenu.selectedSlashOption}
               slashOptionEmptyState={slashMenu.slashOptionEmptyState}
@@ -2707,6 +2808,7 @@ export default function App() {
         ) : selectedWorkspace ? (
           <section className="canvas canvas--empty">
             <div className="empty-panel">
+              <EmptyPanelError message={snapshot.lastError} />
               <div className="session-header__eyebrow">Workspace</div>
               <h1>{selectedWorkspace.name}</h1>
               <p>Create a thread for this folder, then jump between sessions from the sidebar.</p>
@@ -2724,6 +2826,7 @@ export default function App() {
         ) : (
           <section className="canvas canvas--empty">
             <div className="empty-panel">
+              <EmptyPanelError message={snapshot.lastError} />
               <div className="session-header__eyebrow">Workspace</div>
               <h1>Open a folder to start</h1>
               <p>Add project folders, group sessions under them, and jump between threads from the sidebar.</p>
@@ -2736,11 +2839,12 @@ export default function App() {
         )}
         {showDiffPanel && selectedWorkspace && selectedSession ? (
           <DiffPanel
+            key={selectedSessionKey}
             workspaceId={selectedWorkspace.id}
             sessionId={selectedSession.id}
             api={api}
             sessionStatus={selectedSession.status}
-            fileRequest={diffFileRequest}
+            fileRequest={diffFileRequest?.sessionKey === selectedSessionKey ? diffFileRequest : null}
           />
         ) : null}
       </main>

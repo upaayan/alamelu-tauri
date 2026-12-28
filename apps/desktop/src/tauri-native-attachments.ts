@@ -1,4 +1,4 @@
-import type { ComposerAttachment, ComposerImageAttachment } from "./desktop-state";
+import type { ComposerImageAttachment, ReadAttachments } from "./desktop-state";
 
 export const NATIVE_ATTACHMENTS_EVENT = "alamelu-native-attachments";
 
@@ -11,29 +11,24 @@ export async function requestNativeClipboardImage(): Promise<ComposerImageAttach
   }
 }
 
-export async function requestNativeClipboardFiles(): Promise<ComposerAttachment[]> {
+export async function requestNativeClipboardFiles(): Promise<ReadAttachments | null> {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    return (await invoke<ComposerAttachment[]>("native_read_clipboard_files")) ?? [];
-  } catch {
-    return [];
-  }
-}
-
-export async function requestNativePickedAttachments(): Promise<ComposerAttachment[] | null> {
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return (await invoke<ComposerAttachment[]>("native_pick_attachments")) ?? [];
+    return await invoke<ReadAttachments>("native_read_clipboard_files");
   } catch {
     return null;
   }
 }
 
-export function dispatchNativeAttachments(attachments: readonly ComposerAttachment[]): void {
-  if (attachments.length === 0) {
-    return;
-  }
+/** null: no native file window here, use the browser's. */
+export async function requestNativePickedAttachments(): Promise<ReadAttachments | null> {
+  const { invoke, isTauri } = await import("@tauri-apps/api/core");
+  return isTauri() ? invoke<ReadAttachments>("native_pick_attachments") : null;
+}
+
+/** At the drop itself, before the files are read: the window notes which box they were meant for. */
+export function dispatchNativeAttachments(reading: Promise<ReadAttachments>): void {
   window.dispatchEvent(
-    new CustomEvent(NATIVE_ATTACHMENTS_EVENT, { detail: attachments }),
+    new CustomEvent(NATIVE_ATTACHMENTS_EVENT, { detail: reading }),
   );
 }

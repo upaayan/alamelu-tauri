@@ -36,6 +36,7 @@ export interface LegacyPersistedUiState extends PersistedUiState {
   readonly transcripts?: Record<string, readonly unknown[]>;
 }
 
+/** Only without a file there is nothing saved. One that can't be read throws, or it would be taken for that and written over. */
 export async function readPersistedUiState(uiStateFilePath: string): Promise<LegacyPersistedUiState> {
   try {
     const raw = await readFile(uiStateFilePath, "utf8");
@@ -82,8 +83,14 @@ export async function readPersistedUiState(uiStateFilePath: string): Promise<Leg
       composerAttachmentsBySession: parsed.composerAttachmentsBySession,
       transcripts: parsed.transcripts,
     };
-  } catch {
-    return {};
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return {};
+    }
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `ui-state.json with your drafts and window settings can't be read. It stays as it is; new drafts and settings are not kept: ${reason} (${uiStateFilePath})`,
+    );
   }
 }
 
@@ -102,31 +109,13 @@ export async function writePersistedUiState(
       2,
     )}\n`;
     const tmpPath = `${uiStateFilePath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(tmpPath, serialized, "utf8");
-
     try {
+      await writeFile(tmpPath, serialized, "utf8");
+      // Replaces the old file in one step; if that fails, the old one is still there.
       await rename(tmpPath, uiStateFilePath);
     } catch (error) {
-      if (!isReplaceRenameError(error)) {
-        await cleanupTempFile(tmpPath);
-        throw error;
-      }
-
-      try {
-        await unlink(uiStateFilePath);
-      } catch (unlinkError) {
-        if (!isMissingFileError(unlinkError)) {
-          await cleanupTempFile(tmpPath);
-          throw unlinkError;
-        }
-      }
-
-      try {
-        await rename(tmpPath, uiStateFilePath);
-      } catch (renameError) {
-        await cleanupTempFile(tmpPath);
-        throw renameError;
-      }
+      await cleanupTempFile(tmpPath);
+      throw error;
     }
   });
 }
@@ -151,10 +140,6 @@ function toPersistedModelSettingsSnapshot(value: unknown): ModelSettingsSnapshot
 
 function isMissingFileError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-function isReplaceRenameError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && (error.code === "EEXIST" || error.code === "EPERM");
 }
 
 async function cleanupTempFile(filePath: string): Promise<void> {

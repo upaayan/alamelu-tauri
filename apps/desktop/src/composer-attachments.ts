@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-import type { ComposerAttachment, ComposerFileAttachment, ComposerImageAttachment } from "./desktop-state";
+import type { ComposerAttachment, ComposerFileAttachment, ComposerImageAttachment, ReadAttachments } from "./desktop-state";
 
 export const SUPPORTED_COMPOSER_IMAGE_TYPES = [
   { extension: "png", mimeType: "image/png" },
@@ -116,9 +116,13 @@ export function extractFilesFromDataTransfer(dataTransfer: DataTransfer | null |
   return dedupeFiles([...itemFiles, ...transferFiles]);
 }
 
-export async function readComposerAttachmentsFromFiles(files: readonly File[]): Promise<ComposerAttachment[]> {
-  const attachments = await Promise.all(dedupeFiles(files).map(readComposerAttachmentFromFile));
-  return attachments.filter((attachment): attachment is ComposerAttachment => Boolean(attachment));
+export async function readComposerAttachmentsFromFiles(files: readonly File[]): Promise<ReadAttachments> {
+  const unique = dedupeFiles(files);
+  const attachments = await Promise.all(unique.map(readComposerAttachmentFromFile));
+  return {
+    attachments: attachments.filter((attachment): attachment is ComposerAttachment => Boolean(attachment)),
+    refused: unique.filter((_, index) => !attachments[index]).map((file) => `${file.name} could not be attached.`),
+  };
 }
 
 async function readComposerAttachmentFromFile(file: File): Promise<ComposerAttachment | null> {

@@ -105,6 +105,12 @@ export class RpcClient {
     if (this.closed) return Promise.reject(new Error("RPC client is closed"));
     const outgoing = { ...command, id };
     const line = JSON.stringify(outgoing) + "\n";
+    // pi sends no reply to an answer: it has it once it is written.
+    if (command.type === "extension_ui_response") {
+      return new Promise<T>((resolve, reject) => {
+        this.transport.stdin.write(line, "utf8", (error) => (error ? reject(error) : resolve({ type: "response", id, success: true } as T)));
+      });
+    }
 
     return new Promise<T>((resolve, reject) => {
       const timer = Number.isFinite(timeoutMs)
@@ -245,6 +251,9 @@ export function buildPiRpcSpawnSpec(options: SpawnPiRpcOptions): PiRpcSpawnSpec 
   };
 }
 
+/** The login shell reads .bashrc, which may change the folder, so the folder is taken again right before pi starts. */
+const WSL_PI_LAUNCH = 'cd -- "${ALAMELU_PI_FOLDER:?}" || exit 1; exec pi "$@"';
+
 export function buildWslPiRpcSpawnSpec(
   options: SpawnPiRpcOptions,
   wslExecutable: string,
@@ -256,7 +265,7 @@ export function buildWslPiRpcSpawnSpec(
     "--exec",
     "bash",
     "-lic",
-    'exec pi "$@"',
+    WSL_PI_LAUNCH,
     "alamelu-pi",
     "--mode",
     "rpc",
@@ -282,11 +291,12 @@ export function buildWslPiRpcSpawnSpec(
     PATH: buildPiRpcPathEnv(options.piBin, wslExecutable, options.env?.PATH ?? process.env.PATH),
     PI_CODING_AGENT_DIR: options.agentDir,
     PI_CODING_AGENT_SESSION_DIR: options.sessionDir,
+    ALAMELU_PI_FOLDER: options.cwd,
   };
   return {
     command: wslExecutable,
     args,
-    env: buildWslPathEnvironment(baseEnv, ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]),
+    env: buildWslPathEnvironment(baseEnv, ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "ALAMELU_PI_FOLDER"]),
   };
 }
 
@@ -343,7 +353,7 @@ export function resolvePiRpcSpawnCommand(requestedPiBin: string, resolvedPiBin: 
   if (isWslPiExecutable(resolvedPiBin)) {
     return {
       command: resolvedPiBin,
-      args: ["--exec", "bash", "-lic", 'exec pi "$@"', "alamelu-pi"],
+      args: ["--exec", "bash", "-lic", WSL_PI_LAUNCH, "alamelu-pi"],
     };
   }
   const nodeBin = inferNodeBinForGlobalNpmScript(resolvedPiBin);
@@ -371,7 +381,7 @@ export function buildWslPathEnvironment(
   return { ...env, WSLENV: entries.join(":") };
 }
 
-function translateWindowsPathForWsl(wslExecutable: string, value: string): string {
+export function translateWindowsPathForWsl(wslExecutable: string, value: string): string {
   try {
     return execFileSync(wslExecutable, ["--exec", "wslpath", "-a", "-u", value], {
       encoding: "utf8",

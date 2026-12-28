@@ -17,9 +17,24 @@ export type ComposerDraftSyncSource =
   | "state"
   | "selection"
   | "persist"
-  | "command"
   | "extension-editor-text"
   | "queued-message-edit";
+
+/** See `changeDraft`. */
+export interface ComposerDraftChange {
+  readonly id: number;
+  readonly sessionKey: string;
+  readonly text: string;
+  readonly taken?: boolean;
+}
+
+export interface ComposerSendOptions {
+  readonly deliverAs?: "steer" | "followUp";
+  /** The attachments that go with it; without this all that are there. */
+  readonly attachmentIds?: readonly string[];
+  /** The last change of the draft that was in the box; without this all of them. */
+  readonly seen?: number;
+}
 
 export interface NotificationPreferences {
   readonly backgroundCompletion: boolean;
@@ -45,6 +60,12 @@ export interface ComposerFileAttachment {
 }
 
 export type ComposerAttachment = ComposerImageAttachment | ComposerFileAttachment;
+
+/** What came of the files he picked, dropped or pasted: those that fit, and one sentence for each that doesn't. */
+export interface ReadAttachments {
+  readonly attachments: readonly ComposerAttachment[];
+  readonly refused: readonly string[];
+}
 
 export type QueuedComposerMessageMode = "steer" | "followUp";
 
@@ -167,6 +188,8 @@ export interface DesktopAppState {
   readonly composerDraft: string;
   readonly composerDraftSyncSource: ComposerDraftSyncSource;
   readonly composerDraftSyncNonce: number;
+  /** What the store did itself to the drafts. The window does it to its box, which may hold newer words, and says up to which one it has. */
+  readonly composerDraftChanges: readonly ComposerDraftChange[];
   readonly composerAttachments: readonly ComposerAttachment[];
   readonly queuedComposerMessages: readonly QueuedComposerMessage[];
   readonly editingQueuedMessageId?: string;
@@ -226,6 +249,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     composerDraft: "",
     composerDraftSyncSource: "state",
     composerDraftSyncNonce: 0,
+    composerDraftChanges: [],
     composerAttachments: [],
     queuedComposerMessages: [],
     runtimeByWorkspace: {},

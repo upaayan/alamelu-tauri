@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Alamelu Pi: provider logins, usage per thread, model presets and continuing with another model</title>
+<title>Alamelu Pi: provider logins, usage per thread, model presets, continuing with another model, the big repair</title>
 <style>
   :root { color-scheme: light dark; --ink: #1c1d20; --soft: #5b5f66; --line: #d9dbe0; --page: #ffffff; --tint: #f4f5f7; }
   @media (prefers-color-scheme: dark) { :root { --ink: #eceded; --soft: #a5a9b0; --line: #3a3c42; --page: #1b1c1f; --tint: #26282c; } }
@@ -21,7 +21,7 @@
 <body>
 <main>
 <h1>Alamelu Pi: provider logins, usage per thread, model presets and continuing with another model</h1>
-<p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows.</p>
+<p class="soft">What changed, what to try, and what I chose for you. Same on the Mac and on Windows. New since 28 December: <a href="#repair">After the big repair</a>, at the end.</p>
 
 <h2>What changed</h2>
 <ul>
@@ -143,6 +143,25 @@
   <li><b>Changing the level by hand keeps the message you have started.</b> Try it: type something, then change the level.</li>
   <li><b>If a login renewal gets no answer,</b> the app now says so and suggests checking your connection, instead of “Your login has expired”.</li>
 </ol>
+<h1 id="repair" class="part">After the big repair</h1>
+<p class="soft">28 December 2026: 51 faults in one go. The whole list is in all_faults_20261228.html. Here is only what you will see working differently.</p>
+<table>
+  <tr><th>When</th><th>What happens now</th></tr>
+  <tr><td>You keep typing while a message goes out</td><td>Nothing of it is lost.</td></tr>
+  <tr><td>You press Stop, or a reply fails, while messages are waiting</td><td>They come back into the message box, with their pictures. Send them again or delete them.</td></tr>
+  <tr><td>You press Enter in an empty box</td><td>Nothing. Stop is only on the button.</td></tr>
+  <tr><td>You attach a PDF, Excel, Word or text file</td><td>pi gets the file’s place on the disk and opens it itself. Leave the file where it is until pi has read it.</td></tr>
+  <tr><td>pi asks something and you go to another thread</td><td>The question waits for you there.</td></tr>
+  <tr><td>You archive a thread</td><td>Its pi ends as soon as the thread is at rest. Bring it back and it goes on where it was.</td></tr>
+  <tr><td>You remove a folder</td><td>The app asks first, on the Mac too. Its threads are back when you add the folder again. A folder in which a thread is working can’t be removed; the app names the thread.</td></tr>
+  <tr><td>You pick a thinking level</td><td>Only the levels that model has are offered.</td></tr>
+  <tr><td>Something goes wrong</td><td>The red line stands in the thread it belongs to, until it is settled there.</td></tr>
+  <tr><td>You click a link in an answer</td><td>It opens in your browser.</td></tr>
+  <tr><td>You search chats</td><td>It also finds words of the last answer in threads you haven’t opened, and says when there are more results than it shows.</td></tr>
+  <tr><td>pi or Linux is slow at the start</td><td>The window says “Starting…” and carries on when pi is there.</td></tr>
+  <tr><td>Windows: you work in a thread</td><td>pi and the terminal work in the folder the thread stands under. Until now it was always lazytrade.</td></tr>
+  <tr><td>Windows: you start the app a second time</td><td>The window that is open comes to the front. There is no black console window any more.</td></tr>
+</table>
 </main>
 </body>
 </html>

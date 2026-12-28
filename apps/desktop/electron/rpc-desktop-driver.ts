@@ -33,6 +33,8 @@ import type {
 import type { DesktopRuntimeSupervisor, DesktopSessionDriver } from "./desktop-driver";
 import { unsupportedRpcDesktopOperation } from "./desktop-driver";
 import { ExternalPiRuntimeSupervisor } from "./external-pi-runtime-supervisor";
+import { throwWhatFailed } from "./json-file-store";
+import { preserveExistingTitleOnGenericOpen, preserveExistingTitleOnGenericTitle } from "./thread-title-constants";
 import { summarizeThreadTitleFromPrompt } from "./thread-title-summary";
 
 /** Longer than one pi child may take to close (RPC_CLOSE_KILL_DELAY_MS), shorter than lib.rs waits for this backend. */
@@ -48,6 +50,7 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
   private readonly rpc: PiRpcDriver;
   private readonly catalogs: JsonCatalogStore;
   private readonly paths: ValidatedLabPaths;
+  private readonly unsaved = new Map<string, () => Promise<void>>();
   private readonly openSessions = new Map<string, SessionRef>();
   readonly supportsWorktrees = false;
   // `/tree` is off (Sudhir, 2026-11-07: "I do not need the tree command"). pi's RPC mode has no
@@ -86,10 +89,12 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const existing = await this.catalogs.sessions.getSession(sessionRef);
     const opened = await this.rpc.openSession(sessionRef, existing?.updatedAt);
-    const snapshot = preserveExistingTitleOnGenericOpen(opened, existing?.title);
+    // pi took a while: he may have archived or renamed the thread meanwhile.
+    const latest = await this.catalogs.sessions.getSession(sessionRef);
+    const snapshot = preserveExistingTitleOnGenericOpen(opened, latest?.title);
     this.openSessions.set(sessionKey(snapshot.ref), snapshot.ref);
     try {
-      await this.upsertSessionFromSnapshot(snapshot, existing);
+      await this.upsertSessionFromSnapshot(snapshot);
     } catch (error) {
       await this.closeSession(snapshot.ref).catch(() => undefined);
       throw error;
@@ -131,17 +136,33 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
 
   async renameSession(sessionRef: SessionRef, title: string): Promise<void> {
     await this.rpc.renameSession(sessionRef, title);
-    const existing = await this.catalogs.sessions.getSession(sessionRef);
-    if (existing) {
-      await this.catalogs.sessions.upsertSession({ ...existing, title, updatedAt: nowIso() });
-    }
+    await this.catalogs.sessions.updateSession(sessionRef, (existing) => existing && { ...existing, title });
+  }
+
+  savePreview(sessionRef: SessionRef, preview: string): Promise<void> {
+    return this.saveAlso(`preview ${sessionKey(sessionRef)}`, () =>
+      this.catalogs.sessions.updateSession(sessionRef, (existing) =>
+        existing && existing.lastAnswer !== preview ? { ...existing, lastAnswer: preview } : undefined,
+      ),
+    );
+  }
+
+  /** For what he hasn't asked for himself: if the disk refuses it, it is kept and tried once more when the app ends. */
+  private async saveAlso(what: string, save: () => Promise<void>): Promise<void> {
+    this.unsaved.set(what, save);
+    await save();
+    if (this.unsaved.get(what) === save) this.unsaved.delete(what);
+  }
+
+  getSavedTranscript(sessionRef: SessionRef): readonly SessionTranscriptItem[] {
+    return this.rpc.getSavedTranscript(sessionRef);
   }
 
   compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void> {
     return this.rpc.compactSession(sessionRef, customInstructions);
   }
 
-  reloadSession(sessionRef: SessionRef): Promise<void> {
+  reloadSession(sessionRef: SessionRef): Promise<boolean> {
     return this.rpc.reloadSession(sessionRef);
   }
 
@@ -161,15 +182,8 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
     return this.rpc.navigateSessionTree(sessionRef, targetId, options);
   }
 
-  async getSessionCommands(sessionRef: SessionRef) {
-    try {
-      return await this.rpc.getSessionCommands(sessionRef);
-    } catch (error) {
-      if (isClosedRpcCommandError(error)) {
-        return [];
-      }
-      throw error;
-    }
+  getSessionCommands(sessionRef: SessionRef) {
+    return this.rpc.getSessionCommands(sessionRef);
   }
 
   respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void> {
@@ -186,8 +200,9 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
   }
 
   async closeSession(sessionRef: SessionRef): Promise<void> {
-    await this.rpc.closeSession(sessionRef);
+    // First, so that opening it again while the old pi is still ending counts.
     this.openSessions.delete(sessionKey(sessionRef));
+    await this.rpc.closeSession(sessionRef);
   }
 
   /** Lets pi finish, for example saving a login it is just renewing, and the app its own last saves. */
@@ -207,6 +222,7 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
       }),
     ]);
     clearTimeout(deadline);
+    throwWhatFailed(await Promise.allSettled([...this.unsaved.values()].map((save) => save())));
   }
 
   applyLoginChange(change: { readonly providerId: string; readonly loggedOut: boolean }): Promise<void> {
@@ -217,8 +233,14 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
     return this.catalogs.workspaces.listWorkspaces();
   }
 
-  listSessions(workspaceId?: WorkspaceId) {
-    return this.catalogs.sessions.listSessions(workspaceId);
+  /** A thread that was at work when the app ended is still saved as running, but no pi works on it any more. */
+  async listSessions(workspaceId?: WorkspaceId) {
+    const { sessions } = await this.catalogs.sessions.listSessions(workspaceId);
+    return {
+      sessions: sessions.map((session): SessionCatalogEntry =>
+        session.status === "running" && !this.openSessions.has(sessionKey(session.sessionRef)) ? { ...session, status: "idle" } : session,
+      ),
+    };
   }
 
   async syncWorkspace(workspacePath: string, displayName?: string): Promise<SyncWorkspaceResult> {
@@ -284,34 +306,25 @@ export class RpcDesktopDriver implements DesktopSessionDriver {
     return workspaces.reduce((max, workspace) => Math.max(max, workspace.sortOrder), -1) + 1;
   }
 
-  private async upsertSessionFromSnapshot(snapshot: SessionSnapshot, existing?: SessionCatalogEntry): Promise<void> {
-    const catalogEntry = existing ?? (await this.catalogs.sessions.getSession(snapshot.ref));
-    const entry = sessionEntryFromSnapshot(snapshot, catalogEntry);
-    await this.catalogs.sessions.upsertSession(entry);
+  private async upsertSessionFromSnapshot(snapshot: SessionSnapshot): Promise<void> {
+    await this.catalogs.sessions.updateSession(snapshot.ref, (existing) => sessionEntryFromSnapshot(snapshot, existing));
   }
 
   private async updateCatalogForEvent(event: Parameters<SessionEventListener>[0]): Promise<void> {
     if ("snapshot" in event && event.snapshot) {
-      await this.upsertSessionFromSnapshot(event.snapshot);
+      const { snapshot } = event;
+      await this.saveAlso(`thread ${sessionKey(snapshot.ref)}`, () => this.upsertSessionFromSnapshot(snapshot));
     }
   }
 
   private async updateArchivedState(sessionRef: SessionRef, archivedAt: string | undefined): Promise<void> {
-    const existing = await this.catalogs.sessions.getSession(sessionRef);
-    if (!existing) {
-      throw new Error(`Session ${sessionKey(sessionRef)} is not in the catalog.`);
-    }
-    if (existing.archivedAt === archivedAt) {
-      return;
-    }
-
-    if (archivedAt !== undefined) {
-      await this.catalogs.sessions.upsertSession({ ...existing, archivedAt });
-      return;
-    }
-
-    const { archivedAt: _archivedAt, ...rest } = existing;
-    await this.catalogs.sessions.upsertSession(rest);
+    await this.catalogs.sessions.updateSession(sessionRef, (existing) => {
+      if (!existing) {
+        throw new Error(`Session ${sessionKey(sessionRef)} is not in the catalog.`);
+      }
+      const { archivedAt: _archivedAt, ...rest } = existing;
+      return archivedAt === undefined ? rest : { ...rest, archivedAt };
+    });
   }
 }
 
@@ -439,28 +452,6 @@ function sessionEntryFromSnapshot(snapshot: SessionSnapshot, existing?: SessionC
     ...(existing?.sessionFilePath ? { sessionFilePath: existing.sessionFilePath } : {}),
     status: snapshot.status,
   };
-}
-
-function preserveExistingTitleOnGenericOpen(snapshot: SessionSnapshot, existingTitle: string | undefined): SessionSnapshot {
-  const title = preserveExistingTitleOnGenericTitle(snapshot.title, existingTitle);
-  return title === snapshot.title ? snapshot : { ...snapshot, title };
-}
-
-function preserveExistingTitleOnGenericTitle(snapshotTitle: string, existingTitle: string | undefined): string {
-  const title = existingTitle?.trim();
-  if (!title || !isGenericRpcTitle(snapshotTitle)) {
-    return snapshotTitle;
-  }
-  return title;
-}
-
-function isGenericRpcTitle(title: string): boolean {
-  return /^rpc session\b/i.test(title.trim());
-}
-
-function isClosedRpcCommandError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /EPIPE|RPC client is closed|RPC stdout ended|RPC client closed/i.test(message);
 }
 
 function nowIso(): string {

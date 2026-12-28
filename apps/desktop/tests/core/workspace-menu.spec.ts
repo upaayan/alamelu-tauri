@@ -44,16 +44,27 @@ test("supports workspace rename and remove from the sidebar menu", async () => {
       return latest.workspaces.find((entry) => entry.id === workspace.id)?.name;
     }).toBe("Renamed workspace");
 
-    window.once("dialog", (dialog) => {
-      void dialog.accept();
-    });
-    await window.getByRole("button", { name: "Workspace actions for Renamed workspace" }).click();
-    await window.getByRole("button", { name: "Remove" }).click();
+    const isListed = async () => (await getDesktopState(window)).workspaces.some((entry) => entry.id === workspace.id);
+    // The app's own dialog: the Mac's web view shows none of the browser's.
+    window.on("dialog", () => { throw new Error("a browser dialog"); });
+    const question = window.getByTestId("remove-folder-dialog");
+    const askToRemove = async () => {
+      await window.getByRole("button", { name: "Workspace actions for Renamed workspace" }).click();
+      await workspaceMenu.getByRole("button", { name: "Remove" }).click();
+      await expect(question).toContainText("Remove Renamed workspace from Alamelu Pi?");
+    };
+    await askToRemove();
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(question).toHaveCount(0);
+    await askToRemove();
+    await window.keyboard.press("Escape");
+    await expect(question).toHaveCount(0);
+    expect(await isListed()).toBe(true);
 
-    await expect.poll(async () => {
-      const latest = await getDesktopState(window);
-      return latest.workspaces.some((entry) => entry.id === workspace.id);
-    }).toBe(false);
+    await askToRemove();
+    await question.getByRole("button", { name: "Remove" }).click();
+    await expect.poll(isListed).toBe(false);
+    await expect(question).toHaveCount(0);
   } finally {
     await harness.close();
   }

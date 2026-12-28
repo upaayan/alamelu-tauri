@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useReducer } from "react";
 import type { HostUiResponse } from "@alamelu-pi/session-driver";
 import { ChevronDownIcon, ChevronRightIcon } from "./icons";
 import type { SessionExtensionDialogRecord, SessionExtensionUiStateRecord } from "./desktop-state";
@@ -82,6 +82,9 @@ export function ExtensionDock({
   );
 }
 
+/** Half-typed answers by question, for when he looks at another thread and comes back. */
+const halfTyped = new Map<string, string>();
+
 export function ExtensionDialog({
   dialog,
   onRespond,
@@ -89,19 +92,13 @@ export function ExtensionDialog({
   readonly dialog: SessionExtensionDialogRecord;
   readonly onRespond: (response: HostUiResponse) => void;
 }) {
-  const [draft, setDraft] = useState("");
-
-  useEffect(() => {
-    if (dialog.kind === "input") {
-      setDraft(dialog.initialValue ?? "");
-      return;
-    }
-    if (dialog.kind === "editor") {
-      setDraft(dialog.initialValue ?? "");
-      return;
-    }
-    setDraft("");
-  }, [dialog]);
+  const { requestId } = dialog;
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  const draft = halfTyped.get(requestId) ?? ("initialValue" in dialog ? dialog.initialValue : undefined) ?? "";
+  const type = (text: string) => {
+    halfTyped.set(requestId, text);
+    redraw();
+  };
 
   return (
     <div className="extension-dialog-backdrop">
@@ -130,7 +127,7 @@ export function ExtensionDialog({
             className="skills-search"
             placeholder={dialog.placeholder ?? "Enter a value"}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => type(event.target.value)}
           />
         ) : null}
 
@@ -139,7 +136,7 @@ export function ExtensionDialog({
             autoFocus
             className="extension-dialog__editor"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => type(event.target.value)}
           />
         ) : null}
 

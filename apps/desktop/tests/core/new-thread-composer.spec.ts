@@ -60,20 +60,21 @@ test("new thread reuses composer behaviors for slash commands, image previews, a
     await expect(modelBadge).toBeVisible();
     await expect(window.locator('.new-thread input[type="file"]')).toBeHidden();
 
-    await composer.fill("/stat");
+    // /status needs a thread: it isn't offered here, and typed it is explained instead of sent to the model.
     const slashMenu = window.getByTestId("slash-menu");
-    await expect(slashMenu).toBeVisible();
-    await expect(slashMenu).toContainText("Status");
-    await composer.press("Tab");
+    await composer.fill("/stat");
     await expect(slashMenu).toHaveCount(0);
+    await composer.fill("/status");
+    await composer.press("Enter");
+    await expect(window.getByTestId("composer-error-banner")).toHaveText("/status is only available inside an existing session.");
     await expect(composer).toHaveValue("/status");
 
-    await composer.fill("Outline next steps /stat");
+    await composer.fill("Outline next steps /sett");
     await expect(slashMenu).toBeVisible();
-    await expect(slashMenu).toContainText("Status");
+    await expect(slashMenu).toContainText("Settings");
     await composer.press("Tab");
     await expect(slashMenu).toHaveCount(0);
-    await expect(composer).toHaveValue("Outline next steps /status");
+    await expect(composer).toHaveValue("Outline next steps /settings");
 
     await composer.fill("");
     await pasteTinyPng(window, "new-thread-image.png", "new-thread-composer");
@@ -350,7 +351,7 @@ test("new thread routes disabled-model recovery to settings models", async () =>
       if (!app) {
         throw new Error("piApp IPC bridge is unavailable");
       }
-      await app.setScopedModelPatterns(workspaceId, ["fake-provider/fake-model"]);
+      await app.setScopedModelPatterns(workspaceId, ["fake-provider/fake-model"], "app-global");
     }, { workspaceId: selectedWorkspaceId });
 
     await window.getByTestId("new-thread-composer").fill("try to start with all models disabled");

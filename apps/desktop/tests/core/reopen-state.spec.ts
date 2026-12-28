@@ -13,7 +13,7 @@ import {
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
-test("reopens persisted folders and thread state while a saved running session keeps streaming updates", async () => {
+test("reopens persisted folders and thread state; a session saved as running is at rest until it streams updates again", async () => {
   test.setTimeout(90_000);
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("reopen-state-workspace");
@@ -98,6 +98,12 @@ test("reopens persisted folders and thread state while a saved running session k
       });
     await expect(window.locator(".topbar__session")).toHaveText("Reopen reliability session");
     await expect(window.getByTestId("transcript")).toContainText(/Model |No session overrides set/);
+    // The run ended with the app, so the saved "running" doesn't count. Its commands come from pi, so with them pi has the thread.
+    await expect.poll(async () => {
+      const { workspaces, openingSessions, sessionCommandsBySession } = await getDesktopState(window);
+      const session = workspaces.find((entry) => entry.id === workspaceId)?.sessions.find((entry) => entry.id === sessionId);
+      return [session?.status, openingSessions.length, `${workspaceId}:${sessionId}` in sessionCommandsBySession];
+    }, { timeout: 20_000 }).toEqual(["idle", 0, true]);
 
     await emitTestSessionEvent(secondRun, {
       type: "sessionUpdated",

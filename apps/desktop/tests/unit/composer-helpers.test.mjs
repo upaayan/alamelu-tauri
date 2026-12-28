@@ -5,6 +5,7 @@ import {
   clipboardLooksLikeImage,
   extractAttachableClipboardFiles,
   hasFilesInDataTransfer,
+  readComposerAttachmentsFromFiles,
 } from "../../src/composer-attachments.ts";
 import { fitComposerTextarea } from "../../src/composer-height.ts";
 import { composerHistoryEntries, stepComposerHistory } from "../../src/composer-history.ts";
@@ -57,20 +58,23 @@ test("fitComposerTextarea grows, wraps, and shrinks without collapsing to 0 firs
   assert.ok(!heights.includes("0px"));
 });
 
-test("dispatchNativeAttachments emits captured attachments", async () => {
+test("a drop is told to the window before its files are read", async () => {
   const target = new EventTarget();
   globalThis.window = target;
   const { dispatchNativeAttachments, NATIVE_ATTACHMENTS_EVENT } = await import("../../src/tauri-native-attachments.ts");
   const seen = [];
-  const listener = (event) => {
-    seen.push(event.detail);
-  };
-  target.addEventListener(NATIVE_ATTACHMENTS_EVENT, listener);
-  dispatchNativeAttachments([]);
-  dispatchNativeAttachments([{ id: "a", kind: "file", name: "note.txt", mimeType: "text/plain", fsPath: "/tmp/note.txt" }]);
-  target.removeEventListener(NATIVE_ATTACHMENTS_EVENT, listener);
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0][0].name, "note.txt");
+  target.addEventListener(NATIVE_ATTACHMENTS_EVENT, (event) => seen.push(event.detail), { once: true });
+  const reading = new Promise(() => undefined);
+  dispatchNativeAttachments(reading);
+  assert.deepEqual(seen, [reading]);
+});
+
+test("of several files the good ones are read and the others named", async () => {
+  const note = Object.assign(new File(["a"], "note.txt"), { path: "/tmp/note.txt" });
+  globalThis.window = {};
+  const { attachments, refused } = await readComposerAttachmentsFromFiles([note, new File(["b"], "no-path.pdf")]);
+  assert.deepEqual(attachments.map(({ name, fsPath }) => [name, fsPath]), [["note.txt", "/tmp/note.txt"]]);
+  assert.deepEqual(refused, ["no-path.pdf could not be attached."]);
 });
 
 function message(role, text, id = text) {

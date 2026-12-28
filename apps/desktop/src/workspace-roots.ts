@@ -32,6 +32,18 @@ export function isSystemWorkspacePathOrName(pathOrName: string | undefined): boo
   );
 }
 
+/**
+ * Opening a folder answers with the state either way. After a failure the folder he was in is still the selected one,
+ * and when he went to another folder meanwhile, that one is. A folder picked through a link is listed under its real path.
+ */
+export function openedFolder(
+  state: { readonly lastError?: string; readonly selectedWorkspaceId: string; readonly workspaces: readonly RepoRootWorkspaceLike[] },
+  folderPath: string,
+): boolean {
+  const folder = state.workspaces.find((workspace) => workspace.path === folderPath);
+  return folder ? folder.id === state.selectedWorkspaceId : !state.lastError;
+}
+
 export function resolveRepoWorkspaceId<T extends RepoRootWorkspaceLike>(
   workspaces: readonly T[],
   workspaceId: string | undefined,

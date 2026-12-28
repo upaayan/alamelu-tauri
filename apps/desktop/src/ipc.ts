@@ -8,12 +8,14 @@ import type {
 import type {
   AppView,
   ComposerAttachment,
+  ComposerSendOptions,
   ComposerImageAttachment,
   CreateSessionInput,
   CreateWorktreeInput,
   DesktopAppState,
   ModelSettingsScopeMode,
   NotificationPreferences,
+  ReadAttachments,
   RemoveWorktreeInput,
   SelectedTranscriptRecord,
   StartThreadInput,
@@ -304,15 +306,16 @@ export interface PiDesktopApi {
   unarchiveSession(target: WorkspaceSessionTarget): Promise<DesktopAppState>;
   createSession(input: CreateSessionInput): Promise<DesktopAppState>;
   startThread(input: StartThreadInput): Promise<DesktopAppState>;
-  cancelCurrentRun(): Promise<DesktopAppState>;
+  cancelCurrentRun(target?: WorkspaceSessionTarget): Promise<DesktopAppState>;
   setActiveView(view: AppView): Promise<DesktopAppState>;
   setSidebarCollapsed(collapsed: boolean): Promise<DesktopAppState>;
   refreshRuntime(workspaceId?: string): Promise<DesktopAppState>;
   setModelSettingsScopeMode(mode: ModelSettingsScopeMode): Promise<DesktopAppState>;
-  setDefaultModel(workspaceId: string, provider: string, modelId: string): Promise<DesktopAppState>;
+  setDefaultModel(workspaceId: string, provider: string, modelId: string, scope: ModelSettingsScopeMode): Promise<DesktopAppState>;
   setDefaultThinkingLevel(
     workspaceId: string,
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
+    scope: ModelSettingsScopeMode,
   ): Promise<DesktopAppState>;
   setSessionModel(
     workspaceId: string,
@@ -344,7 +347,7 @@ export interface PiDesktopApi {
   testProvider(providerId: string): Promise<DesktopAppState>;
   setEnableSkillCommands(workspaceId: string, enabled: boolean): Promise<DesktopAppState>;
   setAutoCompaction(workspaceId: string, enabled: boolean): Promise<DesktopAppState>;
-  setScopedModelPatterns(workspaceId: string, patterns: readonly string[]): Promise<DesktopAppState>;
+  setScopedModelPatterns(workspaceId: string, patterns: readonly string[], scope: ModelSettingsScopeMode): Promise<DesktopAppState>;
   setSkillEnabled(workspaceId: string, filePath: string, enabled: boolean): Promise<DesktopAppState>;
   setExtensionEnabled(workspaceId: string, filePath: string, enabled: boolean): Promise<DesktopAppState>;
   respondToHostUiRequest(
@@ -388,16 +391,21 @@ export interface PiDesktopApi {
   onNotificationPermissionStatusChanged(
     callback: (status: DesktopNotificationPermissionStatus) => void,
   ): () => void;
-  pickComposerAttachments(): Promise<DesktopAppState>;
+  /** Attaches nothing yet: the window knows for which thread they are. */
+  pickComposerAttachments(): Promise<ReadAttachments>;
   readClipboardImage(): ComposerImageAttachment | null;
-  addComposerAttachments(attachments: readonly ComposerAttachment[]): Promise<DesktopAppState>;
-  removeComposerAttachment(attachmentId: string): Promise<DesktopAppState>;
+  addComposerAttachments(attachments: readonly ComposerAttachment[], target?: WorkspaceSessionTarget): Promise<DesktopAppState>;
+  removeComposerAttachment(attachmentId: string, target?: WorkspaceSessionTarget): Promise<DesktopAppState>;
   editQueuedComposerMessage(messageId: string, currentDraft?: string): Promise<DesktopAppState>;
   cancelQueuedComposerEdit(): Promise<DesktopAppState>;
   removeQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
   steerQueuedComposerMessage(messageId: string): Promise<DesktopAppState>;
-  updateComposerDraft(composerDraft: string): Promise<DesktopAppState>;
-  submitComposer(text: string, options?: { readonly deliverAs?: "steer" | "followUp" }): Promise<DesktopAppState>;
+  updateComposerDraft(composerDraft: string, target?: WorkspaceSessionTarget, seen?: number): Promise<void>;
+  submitComposer(
+    text: string,
+    options?: ComposerSendOptions,
+    target?: WorkspaceSessionTarget,
+  ): Promise<DesktopAppState>;
   getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot>;
   navigateSessionTree(
     target: WorkspaceSessionTarget,

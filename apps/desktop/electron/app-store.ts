@@ -1,6 +1,6 @@
 import type { BrowserWindow } from "electron";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import {
   applyHostUiRequestToExtensionUiState,
   type GenerateThreadTitleOptions,
@@ -27,6 +27,7 @@ import type {
 import type {
   ModelSettingsSnapshot,
   RuntimeCommandRecord,
+  RuntimeExtensionRecord,
   RuntimeLoginCallbacks,
   RuntimeProviderTest,
   RuntimeSettingsSnapshot,
@@ -36,6 +37,7 @@ import type {
 import {
   type AppView,
   type ComposerAttachment,
+  type ComposerSendOptions,
   type ComposerDraftSyncSource,
   type ExtensionCommandCompatibilityRecord,
   type ModelSettingsScopeMode,
@@ -59,14 +61,14 @@ import {
 import { failureReason, refusedForLogin } from "../src/continue-after-failure";
 import CONTINUE_SETTINGS from "../src/continue-after-failure.json";
 import { applySessionEventState, updateSessionRecord } from "./app-store-session-state";
-import type { AppStoreInternals, RefreshStateOptions } from "./app-store-internals";
+import type { AppStoreInternals, Clicks, RefreshStateOptions } from "./app-store-internals";
 import {
   readPersistedUiState,
   type LegacyPersistedUiState,
   type PersistedUiState,
   writePersistedUiState,
 } from "./app-store-persistence";
-import { JsonFileStore } from "./json-file-store";
+import { JsonFileStore, throwWhatFailed } from "./json-file-store";
 import {
   type PendingRuntimeCommandExecution,
   getLearnedCommandCompatibility,
@@ -91,14 +93,16 @@ import {
 import { mergeReconstructedTranscript } from "./transcript-merge";
 import { toModelPresets, type ModelPreset } from "../src/model-presets";
 import { isSystemWorkspacePathOrName, resolveRepoWorkspaceId } from "../src/workspace-roots";
-import { SessionStateMap, type QueuedComposerEditState } from "./session-state-map";
+import { SessionStateMap, type QueuedComposerEditState, type SessionError } from "./session-state-map";
 import { createEmptyExtensionUiState, serializeExtensionUiState } from "./session-state-map";
 import { GitWorktreeManager } from "./worktree-manager";
 import * as workspace from "./app-store-workspace";
 import * as worktree from "./app-store-worktree";
 import * as composer from "./app-store-composer";
 import { isSessionActivelyViewed } from "./session-visibility";
+import { NEW_THREAD_PLACEHOLDER_TITLE, preserveExistingTitleOnGenericOpen } from "./thread-title-constants";
 import { describeError } from "./user-facing-errors";
+import { editSettingsFile } from "./settings-file";
 
 type StateListener = (state: DesktopAppState) => void;
 type SelectedTranscriptListener = (payload: SelectedTranscriptRecord | null) => void;
@@ -107,6 +111,8 @@ type TranscriptMessageRow = Extract<TranscriptMessage, { kind: "message" }>;
 
 const LEGACY_TRANSCRIPT_HISTORY_LIMIT = 180;
 const NO_REPOSITORY_WORKSPACE_NAME = "No Repository";
+/** After the start, so that the window and the thread on screen come first. */
+const MISSING_PREVIEWS_DELAY_MS = 1_000;
 
 // v2 = transcripts that can contain reconstructed tool rows. A v1 cache predates
 // that and is rebuilt from the driver on next hydration rather than trusted.
@@ -166,6 +172,10 @@ export class DesktopAppStore implements AppStoreInternals {
   private noRepositoryWorkspacePath: string;
   private persistUiStateTimer: NodeJS.Timeout | undefined;
   private readonly transcriptPersistTimers = new Map<string, NodeJS.Timeout>();
+  private readonly transcriptLoads = new Map<string, Promise<void>>();
+  private readonly attachmentLoads = new Map<string, Promise<void>>();
+  private lastScopeChange: Promise<unknown> = Promise.resolve();
+  private isShuttingDown = false;
   private streamingPublishTimer: NodeJS.Timeout | undefined;
   private readonly restoredSelectedSessionKeysAwaitingSelection = new Set<string>();
   readonly sessionDir: string | undefined;
@@ -173,6 +183,18 @@ export class DesktopAppStore implements AppStoreInternals {
   private initPromise: Promise<void> | undefined;
   private selectionEpoch = 0;
   private refreshStateDepth = 0;
+  private threadClicks = 0;
+  private pageClicks = 0;
+  /** What went wrong with a folder, a setting or a login. It shows wherever he is, before a thread's own line. */
+  private generalError: SessionError | undefined;
+  /** Changes on their way to a settings file, each with its repository, or "" for all. They show at once, on every page. */
+  private readonly unsavedModelSettings = new Set<{ readonly owner: string; readonly change: Partial<ModelSettingsSnapshot> }>();
+  /** The start failed, so the state isn't his: it must not be saved over what he has. */
+  private startFailed = false;
+  /** Why the saved window state could not be read. Nothing is written over that file then. */
+  private uiStateUnread: unknown;
+  private readonly startsUnderWay = new Set<{ readonly workspaceId: string }>();
+  readonly foldersBeingRemoved = new Set<string>();
 
   constructor(options: DesktopAppStoreOptions) {
     const catalogFilePath = join(options.userDataDir, "catalogs.json");
@@ -216,13 +238,18 @@ export class DesktopAppStore implements AppStoreInternals {
     if (!sessionRef) {
       return null;
     }
-    await this.ensureTranscriptLoaded(sessionRef);
+    await this.ensureTranscriptLoaded(sessionRef).catch((error: unknown) => this.noteError(error, sessionRef, "opening"));
     return this.buildSelectedTranscriptRecord(sessionRef);
   }
 
   async shutdown(): Promise<void> {
-    await this.flushPersistence();
-    await this.driver.shutdown?.();
+    this.isShuttingDown = true;
+    // What the disk refuses now is tried again below; the threads must close in any case.
+    await this.flushPersistence().catch(() => undefined);
+    const closing = await Promise.allSettled([this.driver.shutdown?.()]);
+    // Closing the threads gave back what still waited in them.
+    const saving = await Promise.allSettled([this.flushPersistence()]);
+    throwWhatFailed([...closing, ...saving]);
   }
 
   async flushPersistence(): Promise<void> {
@@ -232,17 +259,20 @@ export class DesktopAppStore implements AppStoreInternals {
       this.persistUiStateTimer = undefined;
     }
 
-    const pendingTranscriptWrites = [...this.transcriptPersistTimers.entries()];
+    for (const [key, timer] of this.transcriptPersistTimers) {
+      clearTimeout(timer);
+      // Whether it could be saved, settled() says.
+      this.writePersistedTranscript(key, this.sessionState.transcriptCache.get(key) ?? []).catch(() => undefined);
+    }
     this.transcriptPersistTimers.clear();
-    await Promise.all(
-      pendingTranscriptWrites.map(async ([key, timer]) => {
-        clearTimeout(timer);
-        const transcript = (this.sessionState.transcriptCache.get(key) ?? []).map(cloneTranscriptMessage);
-        await this.writePersistedTranscript(key, transcript);
-      }),
+    // Also the ones that were under way already. One that fails keeps none of the others from being saved.
+    throwWhatFailed(
+      await Promise.allSettled([
+        this.transcriptStore.settled(),
+        this.attachmentStore.settled(),
+        this.persistUiState().catch(() => this.persistUiState()),
+      ]),
     );
-
-    await this.persistUiState();
   }
 
   async emitTestSessionEvent(event: SessionDriverEvent): Promise<void> {
@@ -284,11 +314,13 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   getSkillFilePath(workspaceId: string, filePath: string): string | undefined {
-    return this.runtimeByWorkspace.get(workspaceId)?.skills.find((s) => s.filePath === filePath)?.filePath;
+    const runtime = this.runtimeByWorkspace.get(workspaceId);
+    return runtime && this.withDiscoveredResources(workspaceId, runtime).skills.find((s) => s.filePath === filePath)?.filePath;
   }
 
   getExtensionFilePath(workspaceId: string, filePath: string): string | undefined {
-    return this.runtimeByWorkspace.get(workspaceId)?.extensions.find((entry) => entry.path === filePath)?.path;
+    const runtime = this.runtimeByWorkspace.get(workspaceId);
+    return runtime && this.withDiscoveredResources(workspaceId, runtime).extensions.find((entry) => entry.path === filePath)?.path;
   }
 
   async renameWorkspace(workspaceId: string, displayName: string): Promise<DesktopAppState> {
@@ -306,7 +338,6 @@ export class DesktopAppStore implements AppStoreInternals {
     this.state = {
       ...this.state,
       workspaceOrder: sanitized,
-      lastError: undefined,
       revision: this.state.revision + 1,
     };
     await this.persistUiState();
@@ -323,6 +354,7 @@ export class DesktopAppStore implements AppStoreInternals {
 
   async selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState> {
     await this.initialize();
+    this.countThreadClick();
     const sessionRef = toSessionRef(target);
     if (!this.sessionFromState(sessionRef)) {
       return this.withErrorHandling(async () =>
@@ -343,7 +375,7 @@ export class DesktopAppStore implements AppStoreInternals {
       try {
         await this.hydrateSelectedSessionAfterSelection(sessionRef, selectionEpoch);
       } catch (error) {
-        await this.handleSelectedSessionHydrationError(sessionRef, selectionEpoch, error);
+        await this.withError(error, sessionRef, "opening");
       }
       return structuredClone(this.state);
     });
@@ -377,23 +409,25 @@ export class DesktopAppStore implements AppStoreInternals {
 
   /* ── Composer methods (delegated) ──────────────────────── */
 
-  async updateComposerDraft(composerDraft: string): Promise<DesktopAppState> {
-    return composer.updateComposerDraft(this, composerDraft);
+  // `target`: the thread the window showed when he typed or clicked. Without it, the selected one.
+  async updateComposerDraft(composerDraft: string, target?: WorkspaceSessionTarget, seen?: number): Promise<void> {
+    return composer.updateComposerDraft(this, composerDraft, target && toSessionRef(target), seen);
   }
 
-  async addComposerAttachments(attachments: readonly ComposerAttachment[]): Promise<DesktopAppState> {
-    return composer.addComposerAttachments(this, attachments);
+  async addComposerAttachments(attachments: readonly ComposerAttachment[], target?: WorkspaceSessionTarget): Promise<DesktopAppState> {
+    return composer.addComposerAttachments(this, attachments, target && toSessionRef(target));
   }
 
-  async removeComposerAttachment(attachmentId: string): Promise<DesktopAppState> {
-    return composer.removeComposerAttachment(this, attachmentId);
+  async removeComposerAttachment(attachmentId: string, target?: WorkspaceSessionTarget): Promise<DesktopAppState> {
+    return composer.removeComposerAttachment(this, attachmentId, target && toSessionRef(target));
   }
 
   async submitComposer(
     textInput: string,
-    options?: { readonly deliverAs?: "steer" | "followUp" },
+    options?: ComposerSendOptions,
+    target?: WorkspaceSessionTarget,
   ): Promise<DesktopAppState> {
-    return composer.submitComposer(this, textInput, options);
+    return composer.submitComposer(this, textInput, options, target && toSessionRef(target));
   }
 
   async editQueuedComposerMessage(messageId: string, currentDraft?: string): Promise<DesktopAppState> {
@@ -412,8 +446,8 @@ export class DesktopAppStore implements AppStoreInternals {
     return composer.steerQueuedComposerMessage(this, messageId);
   }
 
-  async cancelCurrentRun(): Promise<DesktopAppState> {
-    return composer.cancelCurrentRun(this);
+  async cancelCurrentRun(target?: WorkspaceSessionTarget): Promise<DesktopAppState> {
+    return composer.cancelCurrentRun(this, target && toSessionRef(target));
   }
 
   async getSessionTree(target: WorkspaceSessionTarget): Promise<SessionTreeSnapshot> {
@@ -465,16 +499,12 @@ export class DesktopAppStore implements AppStoreInternals {
 
   async setActiveView(activeView: AppView): Promise<DesktopAppState> {
     await this.initialize();
-    if (this.state.activeView === "threads" && activeView !== "threads") {
-      const sessionRef = this.selectedSessionRef();
-      if (sessionRef) {
-        await this.cancelPendingDialogsForSession(sessionRef);
-      }
-    }
+    this.pageClicks += 1;
+    this.generalError = undefined;
     this.state = {
       ...this.state,
       activeView,
-      lastError: undefined,
+      ...this.shownError(this.state.selectedWorkspaceId, this.state.selectedSessionId, activeView),
       revision: this.state.revision + 1,
     };
     if (activeView === "threads") {
@@ -492,7 +522,6 @@ export class DesktopAppStore implements AppStoreInternals {
     this.state = {
       ...this.state,
       sidebarCollapsed,
-      lastError: undefined,
       revision: this.state.revision + 1,
     };
     await this.persistUiState();
@@ -501,17 +530,29 @@ export class DesktopAppStore implements AppStoreInternals {
 
   async setNotificationPreferences(preferences: Partial<NotificationPreferences>): Promise<DesktopAppState> {
     await this.initialize();
-    this.state = {
-      ...this.state,
-      notificationPreferences: {
-        ...this.state.notificationPreferences,
-        ...preferences,
-      },
-      lastError: undefined,
-      revision: this.state.revision + 1,
-    };
-    await this.persistUiState();
+    await this.saveSetting({ notificationPreferences: { ...this.state.notificationPreferences, ...preferences } });
     return this.emit();
+  }
+
+  /** A setting that can't be saved goes back to what it was, and the page says why. `inFileOnly` changes nothing on the page yet. */
+  private async saveSetting(change: Partial<DesktopAppState>, inFileOnly?: Partial<PersistedUiState>): Promise<boolean> {
+    const before = this.state;
+    this.state = { ...this.state, ...change, ...this.withoutGeneralError(), revision: this.state.revision + 1 };
+    try {
+      if (this.uiStateUnread) throw this.uiStateUnread;
+      await this.persistUiState(inFileOnly);
+      return true;
+    } catch (error) {
+      this.noteError(error);
+      const refused = (Object.keys(change) as (keyof DesktopAppState)[]).filter((name) => this.state[name] === change[name]);
+      this.state = {
+        ...this.state,
+        ...Object.fromEntries(refused.map((name) => [name, before[name]])),
+        ...this.shownError(this.state.selectedWorkspaceId, this.state.selectedSessionId, this.state.activeView),
+        revision: this.state.revision + 1,
+      };
+      return false;
+    }
   }
 
   async setIntegratedTerminalShell(integratedTerminalShell: string): Promise<DesktopAppState> {
@@ -520,13 +561,7 @@ export class DesktopAppStore implements AppStoreInternals {
     if (this.state.integratedTerminalShell === normalizedShell) {
       return this.emit();
     }
-    this.state = {
-      ...this.state,
-      integratedTerminalShell: normalizedShell,
-      lastError: undefined,
-      revision: this.state.revision + 1,
-    };
-    await this.persistUiState();
+    await this.saveSetting({ integratedTerminalShell: normalizedShell });
     return this.emit();
   }
 
@@ -535,17 +570,18 @@ export class DesktopAppStore implements AppStoreInternals {
     if (this.state.enableTransparency === enabled) {
       return structuredClone(this.state);
     }
-    this.state = {
-      ...this.state,
-      enableTransparency: enabled,
-      lastError: undefined,
-      revision: this.state.revision + 1,
-    };
-    await this.persistUiState();
+    await this.saveSetting({ enableTransparency: enabled });
     return this.emit();
   }
 
-  async setModelSettingsScopeMode(modelSettingsScopeMode: ModelSettingsScopeMode): Promise<DesktopAppState> {
+  /** One change after the other, so that his last click counts, also while the one before is being saved. */
+  setModelSettingsScopeMode(modelSettingsScopeMode: ModelSettingsScopeMode): Promise<DesktopAppState> {
+    const change = this.lastScopeChange.then(() => this.changeModelSettingsScope(modelSettingsScopeMode));
+    this.lastScopeChange = change.catch(() => undefined);
+    return change;
+  }
+
+  private async changeModelSettingsScope(modelSettingsScopeMode: ModelSettingsScopeMode): Promise<DesktopAppState> {
     await this.initialize();
     if (this.state.modelSettingsScopeMode === modelSettingsScopeMode) {
       return this.emit();
@@ -553,13 +589,17 @@ export class DesktopAppStore implements AppStoreInternals {
     if (modelSettingsScopeMode === "app-global") {
       await this.restoreGlobalModelSettings(this.state.globalModelSettings);
     }
-    this.state = {
+    if (!(await this.saveSetting({}, { modelSettingsScopeMode }))) {
+      return this.emit();
+    }
+    // The scope and its models change in one go: a state may go out at any moment, and a tick goes by what it shows.
+    const runtimeByWorkspace = await this.serializeRuntimeStateForCurrentWorkspaces(modelSettingsScopeMode);
+    this.state = this.withUnsavedModelSettings({
       ...this.state,
       modelSettingsScopeMode,
-      lastError: undefined,
+      runtimeByWorkspace,
       revision: this.state.revision + 1,
-    };
-    await this.persistUiState();
+    });
     return this.refreshState({ clearLastError: true });
   }
 
@@ -574,12 +614,8 @@ export class DesktopAppStore implements AppStoreInternals {
     }
 
     return this.withErrorHandling(async () => {
-      const snapshot = await this.driver.runtimeSupervisor.refreshRuntime(ws);
-      this.runtimeByWorkspace.set(ws.workspaceId, snapshot);
-      this.clearExtensionUiForWorkspace(ws.workspaceId);
-      await this.reloadSessionsForWorkspace(ws.workspaceId);
-      await this.refreshSessionCommandsForWorkspace(ws.workspaceId);
-      return this.refreshState({ clearLastError: true });
+      this.runtimeByWorkspace.set(ws.workspaceId, await this.driver.runtimeSupervisor.refreshRuntime(ws));
+      return this.takeUpRuntimeChange(ws.workspaceId, { reloadSessions: true });
     });
   }
 
@@ -603,60 +639,37 @@ export class DesktopAppStore implements AppStoreInternals {
 
   async setModelPresets(presets: readonly ModelPreset[]): Promise<DesktopAppState> {
     await this.initialize();
-    this.state = {
-      ...this.state,
-      modelPresets: toModelPresets(presets),
-      lastError: undefined,
-      revision: this.state.revision + 1,
-    };
-    await this.persistUiState();
+    await this.saveSetting({ modelPresets: toModelPresets(presets) });
     return this.emit();
   }
 
-  async setDefaultModel(workspaceId: string, provider: string, modelId: string): Promise<DesktopAppState> {
-    const targetWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
-    if (this.state.modelSettingsScopeMode !== "per-repo") {
-      return this.withRuntimeUpdate(targetWorkspaceId, (ws) =>
-        this.driver.runtimeSupervisor.setDefaultModel(ws, { provider, modelId }),
-      );
-    }
-    await this.initialize();
-    const ws = this.workspaceRefFromState(targetWorkspaceId);
-    if (!ws) {
-      return this.withError(`Unknown workspace: ${targetWorkspaceId}`);
-    }
-    return this.withErrorHandling(async () => {
-      await updateProjectModelSettingsFile(ws.path, (settings) => ({
-        ...settings,
-        defaultProvider: provider,
-        defaultModel: modelId,
-      }));
-      return this.refreshState({ clearLastError: true });
-    });
+  async setDefaultModel(
+    workspaceId: string,
+    provider: string,
+    modelId: string,
+    scope: ModelSettingsScopeMode,
+  ): Promise<DesktopAppState> {
+    return this.changeModelSettings(
+      workspaceId,
+      scope,
+      { defaultProvider: provider, defaultModelId: modelId },
+      { defaultProvider: provider, defaultModel: modelId },
+      (ws) => this.driver.runtimeSupervisor.setDefaultModel(ws, { provider, modelId }),
+    );
   }
 
   async setDefaultThinkingLevel(
     workspaceId: string,
     thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
+    scope: ModelSettingsScopeMode,
   ): Promise<DesktopAppState> {
-    const targetWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
-    if (this.state.modelSettingsScopeMode !== "per-repo") {
-      return this.withRuntimeUpdate(targetWorkspaceId, (ws) =>
-        this.driver.runtimeSupervisor.setDefaultThinkingLevel(ws, thinkingLevel),
-      );
-    }
-    await this.initialize();
-    const ws = this.workspaceRefFromState(targetWorkspaceId);
-    if (!ws) {
-      return this.withError(`Unknown workspace: ${targetWorkspaceId}`);
-    }
-    return this.withErrorHandling(async () => {
-      await updateProjectModelSettingsFile(ws.path, (settings) => ({
-        ...settings,
-        ...(thinkingLevel ? { defaultThinkingLevel: thinkingLevel } : {}),
-      }));
-      return this.refreshState({ clearLastError: true });
-    });
+    return this.changeModelSettings(
+      workspaceId,
+      scope,
+      { defaultThinkingLevel: thinkingLevel },
+      thinkingLevel ? { defaultThinkingLevel: thinkingLevel } : {},
+      (ws) => this.driver.runtimeSupervisor.setDefaultThinkingLevel(ws, thinkingLevel),
+    );
   }
 
   async setSessionThinkingLevel(
@@ -757,55 +770,74 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   /**
-   * Toggles pi's global auto-compaction. Because the setting is global, every cached
-   * workspace snapshot is refreshed — otherwise another already-loaded workspace would
-   * keep showing the old value.
+   * Toggles pi's global auto-compaction.
    */
   async setAutoCompaction(workspaceId: string, enabled: boolean): Promise<DesktopAppState> {
-    const state = await this.withRuntimeUpdate(workspaceId, (ws) =>
+    return this.withRuntimeUpdate(workspaceId, (ws) =>
       this.driver.runtimeSupervisor.setAutoCompaction(ws, enabled),
     );
-    await this.refreshAllRuntimeSnapshots(workspaceId);
-    return state;
   }
 
-  private async refreshAllRuntimeSnapshots(exceptWorkspaceId: string): Promise<void> {
-    for (const workspace of this.state.workspaces) {
-      if (workspace.id === exceptWorkspaceId) continue;
-      const ws = this.workspaceRefFromState(workspace.id);
-      if (!ws) continue;
-      try {
-        const snapshot = await this.driver.runtimeSupervisor.refreshRuntime(ws);
-        this.state = {
-          ...this.state,
-          runtimeByWorkspace: { ...this.state.runtimeByWorkspace, [workspace.id]: this.withDiscoveredSkills(workspace.id, snapshot) },
-        };
-      } catch {
-        // A workspace that cannot refresh keeps its previous snapshot.
-      }
-    }
-    this.emit();
+  async setScopedModelPatterns(
+    workspaceId: string,
+    patterns: readonly string[],
+    scope: ModelSettingsScopeMode,
+  ): Promise<DesktopAppState> {
+    return this.changeModelSettings(
+      workspaceId,
+      scope,
+      { enabledModelPatterns: patterns },
+      { enabledModels: patterns.length > 0 ? [...patterns] : undefined },
+      (ws) => this.driver.runtimeSupervisor.setScopedModelPatterns(ws, patterns),
+    );
   }
 
-  async setScopedModelPatterns(workspaceId: string, patterns: readonly string[]): Promise<DesktopAppState> {
-    const targetWorkspaceId = this.resolveModelSettingsWorkspaceId(workspaceId);
-    if (this.state.modelSettingsScopeMode !== "per-repo") {
-      return this.withRuntimeUpdate(targetWorkspaceId, (ws) =>
-        this.driver.runtimeSupervisor.setScopedModelPatterns(ws, patterns),
-      );
-    }
+  /** `scope` is the one his page showed. The store may have gone on to the other one, or do so before this is saved. */
+  private async changeModelSettings(
+    workspaceId: string,
+    scope: ModelSettingsScopeMode,
+    change: Partial<ModelSettingsSnapshot>,
+    inRepositoryFile: Record<string, unknown>,
+    saveForAll: (workspace: WorkspaceRef) => Promise<RuntimeSnapshot>,
+  ): Promise<DesktopAppState> {
     await this.initialize();
+    const perRepo = scope === "per-repo";
+    const targetWorkspaceId = (perRepo && resolveRepoWorkspaceId(this.state.workspaces, workspaceId)) || workspaceId;
     const ws = this.workspaceRefFromState(targetWorkspaceId);
     if (!ws) {
       return this.withError(`Unknown workspace: ${targetWorkspaceId}`);
     }
+    const unsaved = { owner: perRepo ? targetWorkspaceId : "", change };
+    this.unsavedModelSettings.add(unsaved);
+    this.state = this.withUnsavedModelSettings({ ...this.state, revision: this.state.revision + 1 });
+    this.emit();
+    const saved = () => void this.unsavedModelSettings.delete(unsaved);
+    const refused = async (error: unknown) => {
+      saved();
+      await this.refreshState();
+      throw error;
+    };
+    if (!perRepo) {
+      return this.withRuntimeUpdate(targetWorkspaceId, () => saveForAll(ws).catch(refused).finally(saved));
+    }
     return this.withErrorHandling(async () => {
-      await updateProjectModelSettingsFile(ws.path, (settings) => ({
-        ...settings,
-        enabledModels: patterns.length > 0 ? [...patterns] : undefined,
-      }));
+      await updateProjectModelSettingsFile(ws.path, (settings) => ({ ...settings, ...inRepositoryFile })).catch(refused).finally(saved);
       return this.refreshState({ clearLastError: true });
     });
+  }
+
+  private withUnsavedModelSettings(state: DesktopAppState): DesktopAppState {
+    if (this.unsavedModelSettings.size === 0) return state;
+    const changed = <T extends ModelSettingsSnapshot>(settings: T, owner: string): T =>
+      Object.assign({}, settings, ...[...this.unsavedModelSettings].filter((entry) => entry.owner === owner).map(({ change }) => change)) as T;
+    const ownerOf = (id: string) => (state.modelSettingsScopeMode === "per-repo" ? resolveRepoWorkspaceId(state.workspaces, id) ?? id : "");
+    return {
+      ...state,
+      globalModelSettings: changed(state.globalModelSettings, ""),
+      runtimeByWorkspace: Object.fromEntries(
+        Object.entries(state.runtimeByWorkspace).map(([id, runtime]) => [id, { ...runtime, settings: changed(runtime.settings, ownerOf(id)) }]),
+      ),
+    };
   }
 
   private async autoEnableModelsForConnectedProvider(
@@ -885,13 +917,21 @@ export class DesktopAppStore implements AppStoreInternals {
     return this.withErrorHandling(async () => {
       const snapshot = await action(ws);
       this.runtimeByWorkspace.set(workspaceId, snapshot);
-      if (options?.reloadSessions) {
-        this.clearExtensionUiForWorkspace(workspaceId);
-        await this.reloadSessionsForWorkspace(workspaceId);
+      // pi has one set of settings, so every folder shows the change.
+      for (const [id, runtime] of this.runtimeByWorkspace) {
+        this.runtimeByWorkspace.set(id, { ...runtime, settings: snapshot.settings });
       }
-      await this.refreshSessionCommandsForWorkspace(workspaceId);
-      return this.refreshState({ clearLastError: true });
+      return this.takeUpRuntimeChange(workspaceId, options);
     });
+  }
+
+  private async takeUpRuntimeChange(workspaceId: string, options?: { readonly reloadSessions?: boolean }): Promise<DesktopAppState> {
+    const leftAlone = options?.reloadSessions ? await this.reloadSessionsForWorkspace(workspaceId) : [];
+    await this.refreshSessionCommandsForWorkspace(workspaceId);
+    const state = await this.refreshState({ clearLastError: true });
+    return leftAlone.length > 0
+      ? this.withError(`At work or waiting for your answer: ${leftAlone.join(", ")}. The change is taken up there with the next message.`)
+      : state;
   }
 
   /* ── Internal infrastructure (AppStoreInternals) ───────── */
@@ -935,6 +975,11 @@ export class DesktopAppStore implements AppStoreInternals {
           this.sessionState.composerDraftsBySession.set(key, draft);
         }
       }
+      const { selectedWorkspaceId, selectedSessionId, composerDraft } = persisted;
+      // Older versions saved one draft only, that of the thread on screen.
+      if (this.sessionState.composerDraftsBySession.size === 0 && selectedWorkspaceId && selectedSessionId && composerDraft) {
+        this.sessionState.composerDraftsBySession.set(sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }), composerDraft);
+      }
       this.extensionCommandCompatibilityByWorkspace.clear();
       for (const [workspaceId, records] of restoreCompatibilityByWorkspace(
         persisted.extensionCommandCompatibilityByWorkspace,
@@ -963,29 +1008,23 @@ export class DesktopAppStore implements AppStoreInternals {
       }
 
       await this.refreshState({
-        selectedWorkspaceId: persisted.selectedWorkspaceId,
-        selectedSessionId: persisted.selectedSessionId,
-        composerDraft: persisted.composerDraft,
+        selectedWorkspaceId,
+        selectedSessionId,
         clearLastError: true,
         refreshWorktrees: true,
         hydrateSelectedSession: false,
         markSelectedSessionViewed: false,
       });
       const restoredSessionRef = this.selectedSessionRef();
-      if (restoredSessionRef && persisted.selectedWorkspaceId && persisted.selectedSessionId) {
+      if (restoredSessionRef && selectedWorkspaceId && selectedSessionId) {
         this.restoredSelectedSessionKeysAwaitingSelection.add(sessionKey(restoredSessionRef));
       }
       this.startSelectedSessionHydration(restoredSessionRef, { markViewed: false });
+      if (this.uiStateUnread) await this.withError(this.uiStateUnread);
+      setTimeout(() => void this.fillMissingPreviews(), MISSING_PREVIEWS_DELAY_MS).unref();
     } catch (error) {
-      this.state = {
-        ...createEmptyDesktopAppState(),
-        enableTransparency: persisted.enableTransparency ?? false,
-        modelPresets: persisted.modelPresets ?? [],
-        lastError: error instanceof Error ? error.message : String(error),
-        revision: 1,
-      };
-      await this.persistUiState();
-      this.emit();
+      this.startFailed = true;
+      await this.withError(error);
     }
   }
 
@@ -1019,51 +1058,34 @@ export class DesktopAppStore implements AppStoreInternals {
 
   async refreshState(options: RefreshStateOptions = {}): Promise<DesktopAppState> {
     this.refreshStateDepth += 1;
+    const clicks = options.clicks ?? this.clicksSoFar();
+    if (options.clearLastError) {
+      this.generalError = undefined;
+    }
     try {
       const previousSelectedKey = this.currentSelectedSessionKey();
       const [workspacesSnapshot, sessionsSnapshot] = await Promise.all([
         this.driver.listWorkspaces(),
         this.driver.listSessions(),
       ]);
+      await this.pruneStaleSessionSubscriptions(sessionsSnapshot.sessions);
       const worktreeEntries = options.refreshWorktrees
         ? await worktree.syncAndListWorktrees(this, workspacesSnapshot.workspaces)
         : (await this.catalogStore.worktrees.listWorktrees()).worktrees;
 
-      await this.pruneStaleSessionSubscriptions(sessionsSnapshot.sessions);
       await this.ensureSubscriptionsForSessions(sessionsSnapshot.sessions);
 
-      const selectedWorkspaceId = resolveSelectedWorkspaceIdFromCatalog(
-        options.selectedWorkspaceId ?? this.state.selectedWorkspaceId,
-        workspacesSnapshot.workspaces,
-      );
-      const selectedSessionId = resolveSelectedSessionIdFromCatalog(
-        selectedWorkspaceId,
-        options.selectedSessionId ?? this.state.selectedSessionId,
-        sessionsSnapshot.sessions,
-      );
-
-      if (selectedWorkspaceId && selectedSessionId && options.hydrateSelectedSession !== false) {
-        const sessionRef = {
-          workspaceId: selectedWorkspaceId,
-          sessionId: selectedSessionId,
-        };
-        await this.ensureSessionReady(sessionRef);
-        await this.ensureComposerAttachmentsLoaded(sessionRef);
+      // One thread or list that can't be loaded has its own red line and must not keep the rest from showing.
+      const wanted = this.resolveSelection(options, clicks, workspacesSnapshot.workspaces, sessionsSnapshot.sessions);
+      if (wanted.sessionId && options.hydrateSelectedSession !== false) {
+        const sessionRef = { workspaceId: wanted.workspaceId, sessionId: wanted.sessionId };
+        await this.ensureSessionReady(sessionRef).then(
+          () => this.clearSessionError(sessionRef, "opening"),
+          (error: unknown) => this.noteError(error, sessionRef, "opening"),
+        );
       }
 
-      const workspaces = buildWorkspaceRecords(
-        workspacesSnapshot.workspaces,
-        worktreeEntries,
-        sessionsSnapshot.sessions,
-        this.sessionState.transcriptCache,
-        this.sessionState.runningSinceBySession,
-        this.sessionState.sessionConfigBySession,
-        this.sessionState.lastViewedAtBySession,
-        this.enableNoRepositoryWorkspace ? this.noRepositoryWorkspacePath : undefined,
-        this.sessionState.compactingSinceBySession,
-      );
-      const worktreesByWorkspace = buildWorktreeRecords(workspacesSnapshot.workspaces, worktreeEntries);
-      const liveWorkspaceIds = new Set(workspaces.map((w) => w.id));
+      const liveWorkspaceIds = new Set(workspacesSnapshot.workspaces.map((w) => w.workspaceId));
       for (const wsId of this.runtimeByWorkspace.keys()) {
         if (!liveWorkspaceIds.has(wsId)) {
           this.runtimeByWorkspace.delete(wsId);
@@ -1075,11 +1097,11 @@ export class DesktopAppStore implements AppStoreInternals {
         }
       }
 
-      if (selectedWorkspaceId && !this.runtimeByWorkspace.has(selectedWorkspaceId)) {
-        await this.ensureRuntimeLoaded(selectedWorkspaceId, workspacesSnapshot.workspaces);
+      if (wanted.workspaceId && !this.runtimeByWorkspace.has(wanted.workspaceId)) {
+        await this.ensureRuntimeLoaded(wanted.workspaceId, workspacesSnapshot.workspaces).catch((error: unknown) => this.noteError(error));
       }
       const secondaryWorkspacesToLoad = workspacesSnapshot.workspaces
-        .filter((workspace) => workspace.workspaceId !== selectedWorkspaceId)
+        .filter((workspace) => workspace.workspaceId !== wanted.workspaceId)
         .filter((workspace) => !this.runtimeByWorkspace.has(workspace.workspaceId));
       const secondaryRuntimeLoads = await Promise.allSettled(
         secondaryWorkspacesToLoad.map((workspace) => this.ensureRuntimeLoaded(workspace.workspaceId, workspacesSnapshot.workspaces)),
@@ -1100,8 +1122,11 @@ export class DesktopAppStore implements AppStoreInternals {
       }
       const liveGlobalModelSettings = await this.loadLiveGlobalModelSettings(
         workspacesSnapshot.workspaces,
-        selectedWorkspaceId || workspacesSnapshot.workspaces[0]?.workspaceId,
-      );
+        wanted.workspaceId || workspacesSnapshot.workspaces[0]?.workspaceId,
+      ).catch((error: unknown) => {
+        this.noteError(error);
+        return this.state.globalModelSettings;
+      });
       const globalModelSettings =
         this.state.modelSettingsScopeMode === "per-repo" && hasStoredModelSettings(this.state.globalModelSettings)
           ? this.state.globalModelSettings
@@ -1111,16 +1136,41 @@ export class DesktopAppStore implements AppStoreInternals {
         hasStoredModelSettings(globalModelSettings) &&
         !modelSettingsEqual(globalModelSettings, liveGlobalModelSettings)
       ) {
-        await this.restoreGlobalModelSettings(globalModelSettings, workspacesSnapshot.workspaces, selectedWorkspaceId);
+        await this.restoreGlobalModelSettings(globalModelSettings, workspacesSnapshot.workspaces, wanted.workspaceId).catch(
+          (error: unknown) => this.noteError(error),
+        );
       }
+      const { modelSettingsScopeMode } = this.state;
       const scopedModelSettingsByWorkspace =
-        this.state.modelSettingsScopeMode === "per-repo"
-          ? await this.loadScopedModelSettingsByWorkspace(workspaces, workspacesSnapshot.workspaces, globalModelSettings)
+        modelSettingsScopeMode === "per-repo"
+          ? await this.loadScopedModelSettingsByWorkspace(
+              this.buildWorkspaces(workspacesSnapshot.workspaces, worktreeEntries, sessionsSnapshot.sessions),
+              workspacesSnapshot.workspaces,
+              globalModelSettings,
+            )
           : undefined;
-      const runtimeByWorkspace = this.serializeEffectiveRuntimeState(workspaces, scopedModelSettingsByWorkspace);
 
-      const activeView = options.activeView ?? this.state.activeView;
-      const composerDraftSync = this.resolveComposerDraftSync(selectedWorkspaceId, selectedSessionId, options);
+      // All that took its time is done. What shows is how things are now, not when it began, and his last click counts.
+      const [{ workspaces: currentWorkspaces }, { sessions: currentSessions }, { worktrees: currentWorktrees }] = await Promise.all([
+        this.driver.listWorkspaces(),
+        this.driver.listSessions(),
+        this.catalogStore.worktrees.listWorktrees(),
+      ]);
+      const { workspaceId: selectedWorkspaceId, sessionId: selectedSessionId, asked } = this.resolveSelection(
+        options,
+        clicks,
+        currentWorkspaces,
+        currentSessions,
+      );
+      const workspaces = this.buildWorkspaces(currentWorkspaces, currentWorktrees, currentSessions);
+      const worktreesByWorkspace = buildWorktreeRecords(currentWorkspaces, currentWorktrees);
+      // When he has changed the scope since, its models are there already and these are the other scope's.
+      const runtimeByWorkspace = modelSettingsScopeMode === this.state.modelSettingsScopeMode
+        ? this.serializeEffectiveRuntimeState(workspaces, scopedModelSettingsByWorkspace)
+        : this.state.runtimeByWorkspace;
+      const activeView = (clicks.page === this.pageClicks ? asked.activeView : undefined) ?? this.state.activeView;
+      const composerDraftSync = this.resolveComposerDraftSync(selectedWorkspaceId, selectedSessionId, asked);
+      this.startFailed = false;
       this.state = {
         ...this.state,
         workspaces,
@@ -1138,15 +1188,16 @@ export class DesktopAppStore implements AppStoreInternals {
         workspaceOrder: this.state.workspaceOrder,
         modelSettingsScopeMode: this.state.modelSettingsScopeMode,
         globalModelSettings,
-        composerDraft: this.resolveComposerDraft(selectedWorkspaceId, selectedSessionId, options.composerDraft),
+        composerDraft: this.resolveComposerDraft(selectedWorkspaceId, selectedSessionId, asked.composerDraft),
         composerDraftSyncSource: composerDraftSync.source,
         composerDraftSyncNonce: composerDraftSync.nonce,
         composerAttachments: this.resolveComposerAttachments(selectedWorkspaceId, selectedSessionId),
         queuedComposerMessages: this.resolveQueuedComposerMessages(selectedWorkspaceId, selectedSessionId),
         editingQueuedMessageId: this.resolveEditingQueuedMessageId(selectedWorkspaceId, selectedSessionId),
-        lastError: this.resolveSelectedSessionError(selectedWorkspaceId, selectedSessionId, options.clearLastError),
+        ...this.shownError(selectedWorkspaceId, selectedSessionId, activeView),
         revision: this.state.revision + 1,
       };
+      this.state = this.withUnsavedModelSettings(this.state);
 
       if (options.markSelectedSessionViewed ?? true) {
         this.markSelectedSessionViewedIfVisible();
@@ -1157,9 +1208,132 @@ export class DesktopAppStore implements AppStoreInternals {
       if (this.currentSelectedSessionKey() !== previousSelectedKey) {
         this.publishSelectedTranscript();
       }
+      this.closeRestingArchivedThreads();
       return snapshot;
     } finally {
       this.refreshStateDepth = Math.max(0, this.refreshStateDepth - 1);
+    }
+  }
+
+  clicksSoFar(): Clicks {
+    return { thread: this.threadClicks, page: this.pageClicks };
+  }
+
+  countThreadClick(): Clicks {
+    this.threadClicks += 1;
+    return this.clicksSoFar();
+  }
+
+  showNewSession(sessionRef: SessionRef, clicks: Clicks): Clicks {
+    if (clicks.thread !== this.threadClicks) {
+      return clicks;
+    }
+    this.state = { ...this.state, ...this.threadOnScreen(sessionRef) };
+    return { ...this.countThreadClick(), page: clicks.page };
+  }
+
+  /** The thread a refresh shows. What its caller asked for counts only as long as he hasn't clicked on another one. */
+  private resolveSelection(
+    options: RefreshStateOptions,
+    clicks: Clicks,
+    workspaces: Parameters<typeof resolveSelectedWorkspaceIdFromCatalog>[1],
+    sessions: readonly SessionCatalogEntry[],
+  ): { readonly workspaceId: string; readonly sessionId: string; readonly asked: RefreshStateOptions } {
+    const asked = clicks.thread === this.threadClicks ? options : {};
+    const workspaceId = resolveSelectedWorkspaceIdFromCatalog(asked.selectedWorkspaceId ?? this.state.selectedWorkspaceId, workspaces);
+    const sessionId = resolveSelectedSessionIdFromCatalog(workspaceId, asked.selectedSessionId ?? this.state.selectedSessionId, sessions);
+    return { workspaceId, sessionId, asked };
+  }
+
+  private buildWorkspaces(
+    workspaces: Parameters<typeof buildWorkspaceRecords>[0],
+    worktrees: Parameters<typeof buildWorkspaceRecords>[1],
+    sessions: readonly SessionCatalogEntry[],
+  ): DesktopAppState["workspaces"] {
+    return buildWorkspaceRecords(
+      workspaces,
+      worktrees,
+      // An open thread's events are ahead of what is saved about it.
+      sessions.map((session) => {
+        const isOpen = this.sessionState.sessionSubscriptions.has(sessionKey(session.sessionRef));
+        return { ...session, status: (isOpen && this.sessionFromState(session.sessionRef)?.status) || session.status };
+      }),
+      this.sessionState.transcriptCache,
+      this.sessionState.runningSinceBySession,
+      this.sessionState.sessionConfigBySession,
+      this.sessionState.lastViewedAtBySession,
+      this.enableNoRepositoryWorkspace ? this.noRepositoryWorkspacePath : undefined,
+      this.sessionState.compactingSinceBySession,
+    );
+  }
+
+  /** Nothing is going on in the thread and nothing waits there, so its pi can end without anything being lost. */
+  private isAtRest(sessionRef: SessionRef): boolean {
+    const key = sessionKey(sessionRef);
+    const { sessionState } = this;
+    return (
+      this.sessionFromState(sessionRef)?.status !== "running" &&
+      !this.openings.has(key) &&
+      !sessionState.compactingSinceBySession.has(key) &&
+      !sessionState.queuedComposerMessagesBySession.has(key) &&
+      !sessionState.extensionUiBySession.get(key)?.pendingDialogs.length &&
+      !sessionState.changesByHand.has(key) &&
+      !sessionState.continuingSessions.has(key)
+    );
+  }
+
+  /** An archived thread keeps its pi while it has something to do or is on screen. `only`: when just that thread has changed. */
+  closeRestingArchivedThreads(only?: SessionRef): void {
+    const isDone = (sessionRef: SessionRef) =>
+      (!only || sessionKey(only) === sessionKey(sessionRef)) &&
+      this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef)) &&
+      !this.isSelectedSession(sessionRef) &&
+      this.isAtRest(sessionRef);
+    const close = async () => {
+      // Asked anew, because he may just have brought it back.
+      const { sessions } = await this.driver.listSessions();
+      const done = sessions.filter(({ archivedAt, sessionRef }) => archivedAt && isDone(sessionRef));
+      await Promise.all(done.map(({ sessionRef }) => this.driver.closeSession(sessionRef)));
+    };
+    const mayBeDone = this.state.workspaces.some(({ id: workspaceId, sessions }) =>
+      sessions.some(({ id: sessionId, archivedAt }) => archivedAt && isDone({ workspaceId, sessionId })),
+    );
+    if (mayBeDone) {
+      close().catch((error: unknown) => console.warn("[alamelu-pi] Failed to end the pi of an archived thread:", error));
+    }
+  }
+
+  async closeSessionsForWorkspace(workspaceId: string): Promise<void> {
+    const threads = (this.state.workspaces.find((entry) => entry.id === workspaceId)?.sessions ?? [])
+      .map(({ id: sessionId, title }) => ({ title, ref: { workspaceId, sessionId } }));
+    const busy = threads
+      .filter(({ ref }) => this.sessionState.sessionSubscriptions.has(sessionKey(ref)) || this.openings.has(sessionKey(ref)))
+      .filter(({ ref }) => !this.isAtRest(ref))
+      .map(({ title }) => `"${title}"`);
+    if ([...this.startsUnderWay].some((start) => start.workspaceId === workspaceId)) {
+      busy.push(`"${NEW_THREAD_PLACEHOLDER_TITLE}"`);
+    }
+    if (busy.length > 0) {
+      throw new Error(`Not removed: ${busy.join(", ")} in this folder is still at work or waiting for you. Try again when it is done.`);
+    }
+    // All of them: a new thread he clicked away from has its pi, but was never opened here.
+    await Promise.all(threads.map(({ ref }) => this.driver.closeSession(ref)));
+  }
+
+  async whileStarting<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
+    this.refuseIfBeingRemoved(workspaceId);
+    const start = { workspaceId };
+    this.startsUnderWay.add(start);
+    try {
+      return await work();
+    } finally {
+      this.startsUnderWay.delete(start);
+    }
+  }
+
+  private refuseIfBeingRemoved(workspaceId: string): void {
+    if (this.foldersBeingRemoved.has(workspaceId)) {
+      throw new Error("This folder is just being removed from the list.");
     }
   }
 
@@ -1198,12 +1372,13 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   /** One opening per thread: whoever asks meanwhile gets the same one, and the window holds Send in that thread until it ends. */
-  private openThread(sessionRef: SessionRef): Promise<SessionSnapshot | undefined> {
+  private async openThread(sessionRef: SessionRef): Promise<SessionSnapshot | undefined> {
     const key = sessionKey(sessionRef);
     const isOpen = () => this.sessionState.sessionSubscriptions.has(key);
     const underWay = this.openings.get(key);
     if (underWay) return underWay;
     if (isOpen()) return this.ensureTranscriptLoaded(sessionRef).then(() => undefined);
+    this.refuseIfBeingRemoved(sessionRef.workspaceId);
     const show = () => {
       this.state = { ...this.state, openingSessions: [...this.openings.keys()] };
       this.emit();
@@ -1211,10 +1386,13 @@ export class DesktopAppStore implements AppStoreInternals {
     const opening = (async () => {
       try {
         await this.ensureTranscriptLoaded(sessionRef);
+        await this.ensureComposerAttachmentsLoaded(sessionRef);
         if (isOpen()) return undefined;
         const snapshot = await this.driver.openSession(sessionRef);
         this.updateSessionConfig(sessionRef, snapshot.config);
         await this.ensureSessionSubscribed(sessionRef);
+        // From here on its events say how it is.
+        this.state = this.syncOpenedSessionState(this.state, sessionRef, snapshot);
         return snapshot;
       } finally {
         this.openings.delete(key);
@@ -1227,6 +1405,7 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   async ensureSessionSubscription(sessionRef: SessionRef): Promise<void> {
+    await this.ensureComposerAttachmentsLoaded(sessionRef);
     if (!this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))) {
       const snapshot = await this.driver.openSession(sessionRef);
       this.updateSessionConfig(sessionRef, snapshot.config);
@@ -1235,23 +1414,86 @@ export class DesktopAppStore implements AppStoreInternals {
     await this.ensureSessionSubscribed(sessionRef);
   }
 
+  /** One reading per thread, shared by all who ask: a second one could end late and put old rows over new ones. */
   private async ensureTranscriptLoaded(sessionRef: SessionRef): Promise<void> {
     const key = sessionKey(sessionRef);
     if (this.sessionState.loadedTranscriptKeys.has(key)) {
       return;
     }
+    const loading = this.transcriptLoads.get(key) ?? this.loadTranscript(sessionRef).finally(() => this.transcriptLoads.delete(key));
+    this.transcriptLoads.set(key, loading);
+    await loading;
+  }
 
+  private async loadTranscript(sessionRef: SessionRef): Promise<void> {
+    const key = sessionKey(sessionRef);
     const cachedTranscript = await this.readPersistedTranscript(key);
     const transcript = cachedTranscript
       ? await this.resolveLoadedTranscript(sessionRef, cachedTranscript)
       : [...(await this.driver.getTranscript(sessionRef))];
+    if (this.sessionState.loadedTranscriptKeys.has(key)) {
+      return;
+    }
 
-    if (!cachedTranscript || cachedTranscript.format === "legacy" || cachedTranscript.format === "stale") {
+    if (cachedTranscript?.format === "damaged") {
+      await this.transcriptStore.setAside(key);
+      this.noteError(
+        `This thread's saved messages were damaged, ${transcript.length > 0 ? "so they were read again from pi's own file" : "and pi has none of its own"}. The damaged file is kept in the app's transcripts folder.`,
+        sessionRef,
+      );
+    }
+    if (cachedTranscript?.format !== "versioned") {
       await this.writePersistedTranscript(key, transcript);
     }
 
     this.sessionState.loadedTranscriptKeys.add(key);
     this.sessionState.transcriptCache.set(key, transcript);
+    this.savePreview(sessionRef);
+  }
+
+  /** Lets the search find the thread's last answer after a restart too, before it is opened. */
+  private savePreview(sessionRef: SessionRef): void {
+    const preview = previewFromTranscript(this.sessionState.transcriptCache.get(sessionKey(sessionRef)) ?? []);
+    if (preview) {
+      this.driver.savePreview(sessionRef, preview).catch((error: unknown) => {
+        console.warn("[alamelu-pi] Failed to save a thread's preview:", error);
+      });
+    }
+  }
+
+  /** Threads of an earlier version have no last answer saved: it is read from the disk, one thread after the other, without pi. */
+  private async fillMissingPreviews(): Promise<void> {
+    const found = new Map<string, string>();
+    const { sessions } = await this.driver.listSessions();
+    for (const { sessionRef, lastAnswer } of sessions) {
+      const key = sessionKey(sessionRef);
+      if (this.isShuttingDown) return;
+      if (lastAnswer || this.sessionState.loadedTranscriptKeys.has(key)) continue;
+      try {
+        const saved = await this.readPersistedTranscript(key);
+        const rows = saved && saved.format !== "damaged" ? saved.transcript : this.driver.getSavedTranscript(sessionRef);
+        const preview = previewFromTranscript(rows);
+        if (!preview || this.sessionState.loadedTranscriptKeys.has(key)) continue;
+        await this.driver.savePreview(sessionRef, preview);
+        found.set(key, preview);
+      } catch (error) {
+        console.warn("[alamelu-pi] Failed to read a thread's last answer:", error);
+      }
+    }
+    if (found.size === 0) return;
+    this.state = {
+      ...this.state,
+      workspaces: this.state.workspaces.map((workspace) => ({
+        ...workspace,
+        sessions: workspace.sessions.map((session) => {
+          const key = sessionKey({ workspaceId: workspace.id, sessionId: session.id });
+          const preview = this.sessionState.loadedTranscriptKeys.has(key) ? undefined : found.get(key);
+          return preview ? { ...session, preview } : session;
+        }),
+      })),
+      revision: this.state.revision + 1,
+    };
+    this.emit();
   }
 
   async reloadTranscriptFromDriver(sessionRef: SessionRef): Promise<void> {
@@ -1263,15 +1505,33 @@ export class DesktopAppStore implements AppStoreInternals {
     this.publishSelectedTranscriptFor(sessionRef);
   }
 
-  private async ensureComposerAttachmentsLoaded(sessionRef: SessionRef): Promise<void> {
+  /** One reading per thread, too. It is open only after that, and whoever changes them waits for it: nothing is written over what isn't read yet. */
+  async ensureComposerAttachmentsLoaded(sessionRef: SessionRef): Promise<void> {
     const key = sessionKey(sessionRef);
     if (this.sessionState.composerAttachmentsBySession.has(key)) {
       return;
     }
+    const loading = this.attachmentLoads.get(key) ?? this.loadComposerAttachments(sessionRef).finally(() => this.attachmentLoads.delete(key));
+    this.attachmentLoads.set(key, loading);
+    await loading;
+  }
 
-    const attachments = await this.attachmentStore.read(key);
-    if (attachments?.length) {
-      this.sessionState.composerAttachmentsBySession.set(key, cloneComposerAttachments(attachments));
+  private async loadComposerAttachments(sessionRef: SessionRef): Promise<void> {
+    const key = sessionKey(sessionRef);
+    let attachments: ComposerAttachment[] = [];
+    try {
+      attachments = cloneComposerAttachments((await this.attachmentStore.read(key)) ?? []);
+    } catch (error) {
+      // A part of it is missing, or it is no list.
+      if (!(error instanceof SyntaxError || error instanceof TypeError)) {
+        throw new Error(`This thread's saved attachments can't be read, so their file stays as it is. Click the thread to try again. (${error instanceof Error ? error.message : String(error)})`);
+      }
+      await this.attachmentStore.setAside(key);
+      this.noteError("This thread's saved attachments were damaged. The damaged file is kept in the app's attachments folder.", sessionRef);
+    }
+    this.sessionState.composerAttachmentsBySession.set(key, attachments);
+    if (this.isSelectedSession(sessionRef)) {
+      this.state = { ...this.state, composerAttachments: this.resolveComposerAttachments(sessionRef.workspaceId, sessionRef.sessionId) };
     }
   }
 
@@ -1305,7 +1565,9 @@ export class DesktopAppStore implements AppStoreInternals {
     }
 
     const unsubscribe = this.driver.subscribe(sessionRef, (event) => {
-      void this.handleSessionEvent(event, key);
+      this.handleSessionEvent(event, key).catch((error: unknown) => {
+        console.warn(`[alamelu-pi] Failed to deal with ${event.type}:`, error);
+      });
     });
     this.sessionState.sessionSubscriptions.set(key, unsubscribe);
   }
@@ -1330,46 +1592,39 @@ export class DesktopAppStore implements AppStoreInternals {
     this.sessionState.sessionSubscriptions.set(targetKey, unsubscribe);
   }
 
-  async cancelPendingDialogsForSession(sessionRef: SessionRef): Promise<void> {
-    const key = sessionKey(sessionRef);
-    const uiState = this.sessionState.extensionUiBySession.get(key);
-    if (!uiState || uiState.pendingDialogs.length === 0) {
-      return;
-    }
-
-    const pendingDialogs = [...uiState.pendingDialogs];
-    uiState.pendingDialogs = [];
-    await Promise.all(
-      pendingDialogs.map((dialog) =>
-        this.driver.respondToHostUiRequest(sessionRef, {
-          requestId: dialog.requestId,
-          cancelled: true,
-        } satisfies HostUiResponse),
-      ),
-    );
-  }
-
   async respondToHostUiRequest(
     sessionRef: SessionRef,
     response: HostUiResponse,
   ): Promise<DesktopAppState> {
-    const key = sessionKey(sessionRef);
-    const uiState = this.sessionState.extensionUiBySession.get(key);
-    if (uiState) {
-      uiState.pendingDialogs = uiState.pendingDialogs.filter((dialog) => dialog.requestId !== response.requestId);
-    }
-
     return this.withErrorHandling(async () => {
       await this.driver.respondToHostUiRequest(sessionRef, response);
-      return this.refreshState({ clearLastError: true });
-    });
+      this.removePendingDialog(sessionRef, response.requestId);
+      return this.refreshState();
+    }, sessionRef);
+  }
+
+  private removePendingDialog(sessionRef: SessionRef, requestId: string): void {
+    const uiState = this.sessionState.extensionUiBySession.get(sessionKey(sessionRef));
+    if (uiState) {
+      uiState.pendingDialogs = uiState.pendingDialogs.filter((dialog) => dialog.requestId !== requestId);
+    }
   }
 
   private async refreshSessionCommands(sessionRef: SessionRef): Promise<void> {
     const key = sessionKey(sessionRef);
+    if (!this.sessionState.sessionSubscriptions.has(key)) {
+      return;
+    }
     void this.refreshSessionUsage(sessionRef);
-    const commands = await this.driver.getSessionCommands(sessionRef);
-    this.sessionState.sessionCommandsBySession.set(key, [...commands]);
+    try {
+      const commands = await this.driver.getSessionCommands(sessionRef);
+      if (this.sessionState.sessionSubscriptions.has(key)) {
+        this.sessionState.sessionCommandsBySession.set(key, [...commands]);
+      }
+    } catch (error) {
+      // The last list stays, and whatever he was doing goes on: the list is only an offer.
+      console.warn("[alamelu-pi] Failed to get a thread's commands:", error);
+    }
   }
 
   /** One at a time per thread; a request that comes meanwhile leads to one more at the end. */
@@ -1447,15 +1702,19 @@ export class DesktopAppStore implements AppStoreInternals {
     await Promise.all(sessionRefs.map((sessionRef) => this.refreshSessionCommands(sessionRef)));
   }
 
-  private async reloadSessionsForWorkspace(workspaceId: string): Promise<void> {
-    const sessionRefs = this.sessionRefsForWorkspace(workspaceId);
-    await Promise.all(sessionRefs.map((sessionRef) => this.driver.reloadSession(sessionRef)));
-  }
-
-  private clearExtensionUiForWorkspace(workspaceId: string): void {
-    for (const sessionRef of this.sessionRefsForWorkspace(workspaceId)) {
-      this.clearExtensionUiForSession(sessionRef);
-    }
+  /** Gives the names of the open threads that are at work or ask something: they keep what they show, and take the change up later. */
+  private async reloadSessionsForWorkspace(workspaceId: string): Promise<string[]> {
+    const open = this.sessionRefsForWorkspace(workspaceId).filter((ref) => this.sessionState.sessionSubscriptions.has(sessionKey(ref)));
+    const leftAlone = await Promise.all(
+      open.map(async (sessionRef) => {
+        if (this.isAtRest(sessionRef)) {
+          this.clearExtensionUiForSession(sessionRef);
+        }
+        const isReloaded = await this.driver.reloadSession(sessionRef);
+        return isReloaded ? [] : [`"${this.sessionFromState(sessionRef)?.title}"`];
+      }),
+    );
+    return leftAlone.flat();
   }
 
   private reportExtensionCompatibilityIssue(
@@ -1476,7 +1735,7 @@ export class DesktopAppStore implements AppStoreInternals {
         capability: issue.capability,
         updatedAt: timestamp,
       });
-      this.sessionState.sessionErrorsBySession.set(key, message);
+      this.sessionState.sessionErrorsBySession.set(key, { headline: message });
       return;
     }
 
@@ -1488,7 +1747,7 @@ export class DesktopAppStore implements AppStoreInternals {
 
     seen.add(fingerprint);
     this.reportedCompatibilityIssuesBySession.set(key, seen);
-    this.sessionState.sessionErrorsBySession.set(key, issue.message);
+    this.sessionState.sessionErrorsBySession.set(key, { headline: issue.message });
   }
 
   private sessionRefsForWorkspace(workspaceId: string): SessionRef[] {
@@ -1567,6 +1826,10 @@ export class DesktopAppStore implements AppStoreInternals {
       this.migrateSessionSubscriptionKey(subscriptionKey, key);
     }
     const knownSession = this.sessionFromState(event.sessionRef);
+    if (event.type === "sessionOpened" || event.type === "sessionUpdated" || event.type === "runCompleted") {
+      // pi may not know the thread's name; it is still the thread's name.
+      event = { ...event, snapshot: preserveExistingTitleOnGenericOpen(event.snapshot, knownSession?.title) };
+    }
     const shouldFollowSessionMutation = subscriptionKey !== key && this.currentSelectedSessionKey() === subscriptionKey;
     let refreshedFollowedSession = false;
     if (
@@ -1577,14 +1840,7 @@ export class DesktopAppStore implements AppStoreInternals {
         event.type === "hostUiRequest")
     ) {
       if (this.refreshStateDepth === 0) {
-        await this.refreshState({
-          selectedWorkspaceId:
-            this.state.selectedWorkspaceId === event.sessionRef.workspaceId
-              ? event.sessionRef.workspaceId
-              : this.state.selectedWorkspaceId,
-          selectedSessionId: shouldFollowSessionMutation ? event.sessionRef.sessionId : this.state.selectedSessionId,
-          clearLastError: true,
-        });
+        await this.refreshState(shouldFollowSessionMutation ? { selectedSessionId: event.sessionRef.sessionId } : {});
         refreshedFollowedSession = shouldFollowSessionMutation;
       }
     }
@@ -1593,6 +1849,15 @@ export class DesktopAppStore implements AppStoreInternals {
     // and published, so an older idle snapshot can never overwrite a newer running one that
     // arrived meanwhile (e.g. the manual-compaction drain starting right after compaction_end).
     let refreshCommandsAfterApply = false;
+    // What didn't reach pi goes back into the thread's box, before anything else is made of the event.
+    let messagesReturned: Promise<void> | undefined;
+    const returnToBox = (messages: Parameters<typeof composer.returnMessagesToBox>[2]) =>
+      composer.returnMessagesToBox(this, event.sessionRef, messages).catch((error: unknown) => this.noteError(error, event.sessionRef));
+    const returnCompaction = (isRefused: boolean) => {
+      const text = this.sessionState.typedCompactions.get(key);
+      this.sessionState.typedCompactions.delete(key);
+      return text && isRefused ? returnToBox([{ text }]) : undefined;
+    };
     switch (event.type) {
       case "assistantDelta":
         appendAssistantDelta(this.sessionState.transcriptCache, this.sessionState.activeAssistantMessageBySession, event.sessionRef, event.text);
@@ -1610,16 +1875,21 @@ export class DesktopAppStore implements AppStoreInternals {
           refreshCommandsAfterApply = true;
         }
         break;
-      case "runFailed": {
-        const described = describeError(event.error.message);
-        this.state = {
-          ...this.state,
-          lastError: described.headline,
-          ...(described.detail ? { lastErrorDetail: described.detail } : { lastErrorDetail: undefined }),
-        };
+      case "messagesReturned":
+        messagesReturned = returnToBox(event.messages);
+        break;
+      case "compactionEnded":
+        if (event.reason === "manual") {
+          messagesReturned = returnCompaction(event.outcome === "failed");
+        }
+        break;
+      case "runFailed":
+        // A compaction that fails before it has begun ends as a failed run.
+        messagesReturned = event.refusedMessage
+          ? returnToBox([event.refusedMessage])
+          : returnCompaction(!this.sessionState.compactingSinceBySession.has(key));
         refreshCommandsAfterApply = true;
         break;
-      }
       case "runCancelled":
         refreshCommandsAfterApply = true;
         break;
@@ -1627,6 +1897,7 @@ export class DesktopAppStore implements AppStoreInternals {
         this.reportExtensionCompatibilityIssue(event.sessionRef, event.issue, event.timestamp);
         break;
       case "sessionClosed":
+        this.sessionState.typedCompactions.delete(key);
         this.sessionState.extensionUiBySession.delete(key);
         this.sessionState.sessionCommandsBySession.delete(key);
         this.sessionState.sessionUsageBySession.delete(key);
@@ -1643,6 +1914,9 @@ export class DesktopAppStore implements AppStoreInternals {
       case "hostUiRequest":
         this.applyHostUiRequest(event);
         break;
+      case "hostUiRequestClosed":
+        this.removePendingDialog(event.sessionRef, event.requestId);
+        break;
       default:
         break;
     }
@@ -1653,9 +1927,9 @@ export class DesktopAppStore implements AppStoreInternals {
     }
 
     if (event.type === "runFailed") {
-      this.sessionState.sessionErrorsBySession.set(key, describeError(event.error.message).headline);
+      this.noteError(event.error.message, event.sessionRef);
       this.rememberFailedRun(event);
-    } else if (event.type === "runCompleted" || event.type === "runCancelled" || event.type === "sessionClosed") {
+    } else if (event.type === "runCompleted" || event.type === "runCancelled") {
       this.sessionState.sessionErrorsBySession.delete(key);
       this.sessionState.failedRunBySession.delete(key);
     }
@@ -1684,12 +1958,17 @@ export class DesktopAppStore implements AppStoreInternals {
         this.startSelectedSessionHydration(event.sessionRef);
       }
     }
-    if (event.type !== "hostUiRequest") {
+    const isQuestion = event.type === "hostUiRequest" || event.type === "hostUiRequestClosed";
+    if (!isQuestion) {
       this.persistTranscriptCacheForSession(event.sessionRef);
     }
     if (event.type === "runCompleted" || event.type === "runFailed" || event.type === "runCancelled" || event.type === "sessionClosed") {
+      this.savePreview(event.sessionRef);
+    }
+    await messagesReturned;
+    if (event.type === "runCompleted" || event.type === "runFailed" || event.type === "runCancelled" || event.type === "sessionClosed") {
       await this.persistUiState();
-    } else if (event.type !== "hostUiRequest") {
+    } else if (!isQuestion) {
       this.schedulePersistUiState();
     }
     if (event.type === "assistantDelta") {
@@ -1709,6 +1988,7 @@ export class DesktopAppStore implements AppStoreInternals {
       this.state = this.syncDerivedSessionState(this.state, event.sessionRef);
       this.emit();
     }
+    this.closeRestingArchivedThreads(event.sessionRef);
   }
 
   workspaceRefFromState(workspaceId: string): WorkspaceRef | undefined {
@@ -1765,18 +2045,35 @@ export class DesktopAppStore implements AppStoreInternals {
 
   private serializeRuntimeState(): Record<string, RuntimeSnapshot> {
     return Object.fromEntries(
-      [...this.runtimeByWorkspace].map(([workspaceId, snapshot]) => [workspaceId, this.withDiscoveredSkills(workspaceId, snapshot)]),
+      [...this.runtimeByWorkspace].map(([workspaceId, snapshot]) => [workspaceId, this.withDiscoveredResources(workspaceId, snapshot)]),
     );
   }
 
   /**
-   * pi's RPC runtime reports no skills list (`skills: []`), so the Skills view would always be empty.
-   * Take the list from the skill commands pi returned for this workspace's threads.
+   * pi's RPC runtime reports no lists of skills and extensions, so both pages would always be empty.
+   * Take them from the commands pi returned for this workspace's threads.
    */
-  private withDiscoveredSkills(workspaceId: string, snapshot: RuntimeSnapshot): RuntimeSnapshot {
+  private withDiscoveredResources(workspaceId: string, snapshot: RuntimeSnapshot): RuntimeSnapshot {
     const skills = new Map<string, RuntimeSkillRecord>();
-    for (const sessionRef of this.sessionRefsForWorkspace(workspaceId)) {
-      for (const command of this.sessionState.sessionCommandsBySession.get(sessionKey(sessionRef)) ?? []) {
+    const extensions = new Map<string, RuntimeExtensionRecord>();
+    for (const [key, commands] of this.sessionState.sessionCommandsBySession) {
+      if (!key.startsWith(`${workspaceId}:`)) continue;
+      for (const command of commands) {
+        if (command.source === "extension") {
+          const { path } = command.sourceInfo;
+          const known = extensions.get(path);
+          extensions.set(path, {
+            path,
+            displayName: extensionName(command.sourceInfo),
+            enabled: true,
+            sourceInfo: command.sourceInfo,
+            commands: [...new Set([...(known?.commands ?? []), command.name])],
+            tools: [],
+            flags: [],
+            shortcuts: [],
+            diagnostics: [],
+          });
+        }
         if (command.source !== "skill" || skills.has(command.name)) continue;
         skills.set(command.name, {
           name: command.name.replace(/^skill:/, ""),
@@ -1790,13 +2087,20 @@ export class DesktopAppStore implements AppStoreInternals {
         });
       }
     }
-    return skills.size > 0 ? { ...snapshot, skills: [...skills.values()] } : snapshot;
+    // Without any, what pi itself reports; `snapshot` may be the one on screen, which holds what was found before.
+    const own = this.runtimeByWorkspace.get(workspaceId) ?? snapshot;
+    return {
+      ...snapshot,
+      skills: skills.size > 0 ? [...skills.values()] : own.skills,
+      extensions: extensions.size > 0 ? [...extensions.values()] : own.extensions,
+    };
   }
 
-  private async serializeRuntimeStateForCurrentWorkspaces(): Promise<Record<string, RuntimeSnapshot>> {
-    const runtimeByWorkspace = this.serializeRuntimeState();
-    if (this.state.modelSettingsScopeMode !== "per-repo") {
-      return runtimeByWorkspace;
+  private async serializeRuntimeStateForCurrentWorkspaces(
+    scope: ModelSettingsScopeMode = this.state.modelSettingsScopeMode,
+  ): Promise<Record<string, RuntimeSnapshot>> {
+    if (scope !== "per-repo") {
+      return this.serializeRuntimeState();
     }
 
     const workspaceRefs = this.state.workspaces.map((workspace) => ({
@@ -1827,7 +2131,7 @@ export class DesktopAppStore implements AppStoreInternals {
         }
         return [
           workspaceId,
-          mergeModelSettingsSnapshot(globalModelSettings, await readProjectModelSettingsFile(workspace.path)),
+          mergeModelSettingsSnapshot(globalModelSettings, await readProjectModelSettingsFile(workspace.path).catch(() => ({}))),
         ] as const;
       }),
     );
@@ -1840,14 +2144,14 @@ export class DesktopAppStore implements AppStoreInternals {
     scopedModelSettingsByWorkspace?: Record<string, ModelSettingsSnapshot>,
   ): Record<string, RuntimeSnapshot> {
     const runtimeByWorkspace = this.serializeRuntimeState();
-    if (this.state.modelSettingsScopeMode !== "per-repo") {
+    if (!scopedModelSettingsByWorkspace) {
       return runtimeByWorkspace;
     }
 
     for (const workspace of workspaces) {
       const ownerWorkspaceId = resolveRepoWorkspaceId(workspaces, workspace.id);
       const workspaceRuntime = runtimeByWorkspace[workspace.id];
-      const modelSettings = ownerWorkspaceId ? scopedModelSettingsByWorkspace?.[ownerWorkspaceId] : undefined;
+      const modelSettings = ownerWorkspaceId ? scopedModelSettingsByWorkspace[ownerWorkspaceId] : undefined;
       if (!workspaceRuntime || !modelSettings) {
         continue;
       }
@@ -1886,7 +2190,7 @@ export class DesktopAppStore implements AppStoreInternals {
         ? {
             runtimeByWorkspace: {
               ...state.runtimeByWorkspace,
-              [sessionRef.workspaceId]: this.withDiscoveredSkills(sessionRef.workspaceId, runtime),
+              [sessionRef.workspaceId]: this.withDiscoveredResources(sessionRef.workspaceId, runtime),
             },
           }
         : {}),
@@ -1903,7 +2207,7 @@ export class DesktopAppStore implements AppStoreInternals {
       ),
       queuedComposerMessages: this.resolveQueuedComposerMessages(state.selectedWorkspaceId, state.selectedSessionId),
       editingQueuedMessageId: this.resolveEditingQueuedMessageId(state.selectedWorkspaceId, state.selectedSessionId),
-      lastError: this.resolveSelectedSessionError(state.selectedWorkspaceId, state.selectedSessionId, false),
+      ...this.shownError(state.selectedWorkspaceId, state.selectedSessionId, state.activeView),
     };
   }
 
@@ -1941,7 +2245,7 @@ export class DesktopAppStore implements AppStoreInternals {
             })),
             ownerWorkspaceId,
           );
-    return mergeModelSettingsSnapshot(globalModelSettings, await readProjectModelSettingsFile(ownerWorkspace.path));
+    return mergeModelSettingsSnapshot(globalModelSettings, await readProjectModelSettingsFile(ownerWorkspace.path).catch(() => ({})));
   }
 
   private async restoreGlobalModelSettings(
@@ -1986,10 +2290,18 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   private async readUiState(): Promise<LegacyPersistedUiState> {
-    return readPersistedUiState(this.uiStateFilePath);
+    try {
+      return await readPersistedUiState(this.uiStateFilePath);
+    } catch (error) {
+      this.uiStateUnread = error;
+      return {};
+    }
   }
 
-  async persistUiState(): Promise<void> {
+  async persistUiState(change?: Partial<PersistedUiState>): Promise<void> {
+    if (this.startFailed || this.uiStateUnread) {
+      return;
+    }
     if (this.persistUiStateTimer) {
       clearTimeout(this.persistUiStateTimer);
       this.persistUiStateTimer = undefined;
@@ -2010,6 +2322,7 @@ export class DesktopAppStore implements AppStoreInternals {
       modelPresets: this.state.modelPresets.length > 0 ? this.state.modelPresets : undefined,
       sidebarCollapsed: this.state.sidebarCollapsed || undefined,
       enableTransparency: this.state.enableTransparency,
+      ...change,
     };
 
     await writePersistedUiState(this.uiStateFilePath, payload);
@@ -2044,6 +2357,10 @@ export class DesktopAppStore implements AppStoreInternals {
 
   persistTranscriptCacheForSession(sessionRef: SessionRef): void {
     const key = sessionKey(sessionRef);
+    // Not loaded yet: what is here is only the end of it, and would replace the whole.
+    if (!this.sessionState.loadedTranscriptKeys.has(key)) {
+      return;
+    }
     const existing = this.transcriptPersistTimers.get(key);
     if (existing) {
       clearTimeout(existing);
@@ -2052,7 +2369,7 @@ export class DesktopAppStore implements AppStoreInternals {
     const timer = setTimeout(() => {
       this.transcriptPersistTimers.delete(key);
       const transcript = (this.sessionState.transcriptCache.get(key) ?? []).map(cloneTranscriptMessage);
-      void this.writePersistedTranscript(key, transcript);
+      this.writePersistedTranscript(key, transcript).catch(noteFailedSave);
     }, 250);
 
     this.transcriptPersistTimers.set(key, timer);
@@ -2062,12 +2379,16 @@ export class DesktopAppStore implements AppStoreInternals {
     key: string,
   ): Promise<
     | {
-        readonly format: "versioned" | "stale" | "legacy";
+        readonly format: "versioned" | "stale" | "legacy" | "damaged";
         readonly transcript: TranscriptMessage[];
       }
     | null
   > {
-    const persisted = await this.transcriptStore.read(key);
+    const persisted = await this.transcriptStore.read(key).catch((error: unknown) => {
+      // A part of it is missing: of as little use as a format nobody knows.
+      if (error instanceof SyntaxError) return {} as PersistedTranscriptStoreValue;
+      throw new Error(`This thread's saved messages can't be read, so its file stays as it is. Click the thread to try again. (${error instanceof Error ? error.message : String(error)})`);
+    });
     if (!persisted) {
       return null;
     }
@@ -2086,16 +2407,19 @@ export class DesktopAppStore implements AppStoreInternals {
       };
     }
 
-    return null;
+    return { format: "damaged", transcript: [] };
   }
 
   private async resolveLoadedTranscript(
     sessionRef: SessionRef,
     persisted: {
-      readonly format: "versioned" | "stale" | "legacy";
+      readonly format: "versioned" | "stale" | "legacy" | "damaged";
       readonly transcript: TranscriptMessage[];
     },
   ): Promise<TranscriptMessage[]> {
+    if (persisted.format === "damaged") {
+      return [...(await this.driver.getTranscript(sessionRef))];
+    }
     // A cache written before tool reconstruction existed is missing rows the stored
     // session still has, so rebuild it rather than trusting it.
     if (persisted.format === "stale") {
@@ -2136,7 +2460,7 @@ export class DesktopAppStore implements AppStoreInternals {
 
     this.persistUiStateTimer = setTimeout(() => {
       this.persistUiStateTimer = undefined;
-      void this.persistUiState();
+      this.persistUiState().catch(noteFailedSave);
     }, 250);
   }
 
@@ -2205,24 +2529,63 @@ export class DesktopAppStore implements AppStoreInternals {
     }
   }
 
-  async withError(error: unknown, sessionRef = this.selectedSessionRef()): Promise<DesktopAppState> {
-    const raw = error instanceof Error ? error.message : String(error);
-    const described = describeError(raw);
-    const message = described.headline;
-    if (process.env.ALPI_BOOT_LOG === "1") {
-      console.error("[alpi-boot] withError", error instanceof Error ? error.stack ?? error.message : String(error));
-    }
-    if (sessionRef) {
-      this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), message);
-    }
+  async withError(error: unknown, sessionRef?: SessionRef, about?: SessionError["about"]): Promise<DesktopAppState> {
+    this.noteError(error, sessionRef, about);
     this.state = {
       ...this.state,
       failedRunBySession: this.failedRunsShown(),
-      ...(!sessionRef || this.isSelectedSession(sessionRef) ? { lastError: message, lastErrorDetail: described.detail } : {}),
+      ...this.shownError(this.state.selectedWorkspaceId, this.state.selectedSessionId, this.state.activeView),
       revision: this.state.revision + 1,
     };
     await this.persistUiState();
     return this.emit();
+  }
+
+  /** For the red line of its thread, or for the general one. It shows with the next change of the state. */
+  private noteError(error: unknown, sessionRef?: SessionRef, about?: SessionError["about"]): void {
+    if (process.env.ALPI_BOOT_LOG === "1") {
+      console.error("[alpi-boot] withError", error instanceof Error ? error.stack ?? error.message : String(error));
+    }
+    const described: SessionError = { ...describeError(error instanceof Error ? error.message : String(error)), about };
+    if (!sessionRef) {
+      this.generalError = described;
+      return;
+    }
+    this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), described);
+    // The news of the thread he is looking at comes before an older general line.
+    if (this.isSelectedSession(sessionRef)) {
+      this.generalError = undefined;
+    }
+  }
+
+  /** The red line for this thread and page, headline and explanation together. A thread's own line shows only on its thread. */
+  private shownError(workspaceId: string, sessionId: string, activeView: AppView): Pick<DesktopAppState, "lastError" | "lastErrorDetail"> {
+    const ofThread = activeView === "threads" && workspaceId && sessionId
+      ? this.sessionState.sessionErrorsBySession.get(sessionKey({ workspaceId, sessionId }))
+      : undefined;
+    const error = this.generalError ?? ofThread;
+    return { lastError: error?.headline, lastErrorDetail: error?.detail };
+  }
+
+  /** A setting that was saved settles the one that was not. */
+  private withoutGeneralError(): Pick<DesktopAppState, "lastError" | "lastErrorDetail"> {
+    this.generalError = undefined;
+    return this.shownError(this.state.selectedWorkspaceId, this.state.selectedSessionId, this.state.activeView);
+  }
+
+  clearSessionError(sessionRef: SessionRef, about?: SessionError["about"]): void {
+    const errors = this.sessionState.sessionErrorsBySession;
+    const key = sessionKey(sessionRef);
+    if (about && errors.get(key)?.about !== about) {
+      return;
+    }
+    errors.delete(key);
+    if (this.isSelectedSession(sessionRef)) {
+      this.state = {
+        ...this.state,
+        ...(about ? this.shownError(sessionRef.workspaceId, sessionRef.sessionId, this.state.activeView) : this.withoutGeneralError()),
+      };
+    }
   }
 
   async withErrorHandling(fn: () => Promise<DesktopAppState>, sessionRef?: SessionRef): Promise<DesktopAppState> {
@@ -2235,16 +2598,11 @@ export class DesktopAppStore implements AppStoreInternals {
 
   private applyFastSessionSelection(sessionRef: SessionRef): DesktopAppState {
     this.restoredSelectedSessionKeysAwaitingSelection.delete(sessionKey(sessionRef));
+    this.generalError = undefined;
     this.state = {
       ...this.state,
-      selectedWorkspaceId: sessionRef.workspaceId,
-      selectedSessionId: sessionRef.sessionId,
       activeView: "threads",
-      composerDraft: this.resolveComposerDraft(sessionRef.workspaceId, sessionRef.sessionId),
-      composerDraftSyncSource: "selection",
-      composerDraftSyncNonce: this.state.composerDraftSyncNonce + 1,
-      composerAttachments: this.resolveComposerAttachments(sessionRef.workspaceId, sessionRef.sessionId),
-      lastError: undefined,
+      ...this.threadOnScreen(sessionRef),
       revision: this.state.revision + 1,
     };
     this.markSessionViewed(sessionRef);
@@ -2256,17 +2614,35 @@ export class DesktopAppStore implements AppStoreInternals {
     return snapshot;
   }
 
+  /** Everything the state shows of one thread, so that it all changes together. */
+  private threadOnScreen({ workspaceId, sessionId }: SessionRef): Partial<DesktopAppState> {
+    return {
+      selectedWorkspaceId: workspaceId,
+      selectedSessionId: sessionId,
+      composerDraft: this.resolveComposerDraft(workspaceId, sessionId),
+      composerDraftSyncSource: "selection",
+      composerDraftSyncNonce: this.state.composerDraftSyncNonce + 1,
+      composerAttachments: this.resolveComposerAttachments(workspaceId, sessionId),
+      queuedComposerMessages: this.resolveQueuedComposerMessages(workspaceId, sessionId),
+      editingQueuedMessageId: this.resolveEditingQueuedMessageId(workspaceId, sessionId),
+      ...this.shownError(workspaceId, sessionId, "threads"),
+    };
+  }
+
   private async hydrateSelectedSessionAfterSelection(
     sessionRef: SessionRef,
     selectionEpoch: number,
     options: { readonly markViewed?: boolean } = {},
   ): Promise<void> {
     const runtimeMissing = !this.runtimeByWorkspace.has(sessionRef.workspaceId);
-    const [snapshot] = await Promise.all([
+    await Promise.all([
       this.ensureSessionReady(sessionRef),
-      this.ensureComposerAttachmentsLoaded(sessionRef),
-      runtimeMissing ? this.ensureRuntimeLoaded(sessionRef.workspaceId) : Promise.resolve(),
+      runtimeMissing
+        ? this.ensureRuntimeLoaded(sessionRef.workspaceId).catch((error: unknown) => this.noteError(error))
+        : Promise.resolve(),
     ]);
+    this.clearSessionError(sessionRef, "opening");
+    this.closeRestingArchivedThreads();
 
     if (!this.isCurrentSelectionEpoch(sessionRef, selectionEpoch)) {
       return;
@@ -2277,8 +2653,10 @@ export class DesktopAppStore implements AppStoreInternals {
       return;
     }
 
-    this.clearSessionError(sessionRef);
-    this.state = this.syncSelectedSessionHydrationState(this.state, sessionRef, snapshot, runtimeByWorkspace);
+    this.state = this.syncOpenedSessionState(
+      runtimeByWorkspace ? { ...this.state, runtimeByWorkspace } : this.state,
+      sessionRef,
+    );
     if (options.markViewed ?? true) {
       this.markSessionViewed(sessionRef);
     }
@@ -2297,23 +2675,8 @@ export class DesktopAppStore implements AppStoreInternals {
 
     const selectionEpoch = ++this.selectionEpoch;
     void this.hydrateSelectedSessionAfterSelection(sessionRef, selectionEpoch, options).catch((error: unknown) => {
-      void this.handleSelectedSessionHydrationError(sessionRef, selectionEpoch, error);
+      void this.withError(error, sessionRef, "opening");
     });
-  }
-
-  private async handleSelectedSessionHydrationError(
-    sessionRef: SessionRef,
-    selectionEpoch: number,
-    error: unknown,
-  ): Promise<void> {
-    const message = error instanceof Error ? error.message : String(error);
-    this.sessionState.sessionErrorsBySession.set(sessionKey(sessionRef), message);
-    if (this.isCurrentSelectionEpoch(sessionRef, selectionEpoch)) {
-      await this.withError(error);
-      return;
-    }
-
-    this.schedulePersistUiState();
   }
 
   private isCurrentSelectionEpoch(sessionRef: SessionRef, selectionEpoch: number): boolean {
@@ -2401,10 +2764,6 @@ export class DesktopAppStore implements AppStoreInternals {
     return this.state.workspaces
       .find((workspace) => workspace.id === sessionRef.workspaceId)
       ?.sessions.find((session) => session.id === sessionRef.sessionId);
-  }
-
-  private clearSessionError(sessionRef: SessionRef): void {
-    this.sessionState.sessionErrorsBySession.delete(sessionKey(sessionRef));
   }
 
   private resolveComposerDraft(
@@ -2505,24 +2864,6 @@ export class DesktopAppStore implements AppStoreInternals {
     )?.messageId;
   }
 
-  private resolveSelectedSessionError(
-    selectedWorkspaceId: string,
-    selectedSessionId: string,
-    clearLastError?: boolean,
-  ): string | undefined {
-    if (!selectedWorkspaceId || !selectedSessionId) {
-      return undefined;
-    }
-
-    const key = sessionKey({ workspaceId: selectedWorkspaceId, sessionId: selectedSessionId });
-    if (clearLastError) {
-      this.sessionState.sessionErrorsBySession.delete(key);
-      return undefined;
-    }
-
-    return this.sessionState.sessionErrorsBySession.get(key);
-  }
-
   /** Keeps why the last run failed, if another model could go on. A message pi refused counts only when it surely had no login. */
   private rememberFailedRun(event: Extract<SessionDriverEvent, { type: "runFailed" }>): void {
     const key = sessionKey(event.sessionRef);
@@ -2584,19 +2925,14 @@ export class DesktopAppStore implements AppStoreInternals {
     return this.sessionState.queuedComposerEditsBySession.get(sessionKey(sessionRef));
   }
 
-  private syncSelectedSessionHydrationState(
-    state: DesktopAppState,
-    sessionRef: SessionRef,
-    snapshot?: SessionSnapshot,
-    runtimeByWorkspace?: Record<string, RuntimeSnapshot>,
-  ): DesktopAppState {
+  /** The thread's messages, model and preview after it was opened. `snapshot` only at that moment: later its events are ahead of it. */
+  private syncOpenedSessionState(state: DesktopAppState, sessionRef: SessionRef, snapshot?: SessionSnapshot): DesktopAppState {
     const key = sessionKey(sessionRef);
     const transcript = (this.sessionState.transcriptCache.get(key) ?? []).map(cloneTranscriptMessage);
     const preview = previewFromTranscript(transcript);
     const lastViewedAt = this.sessionState.lastViewedAtBySession.get(key);
     const nextState = {
       ...state,
-      ...(runtimeByWorkspace ? { runtimeByWorkspace } : {}),
       workspaces: state.workspaces.map((workspace) =>
         workspace.id === sessionRef.workspaceId
           ? {
@@ -2625,7 +2961,6 @@ export class DesktopAppStore implements AppStoreInternals {
           : workspace,
       ),
       composerAttachments: this.resolveComposerAttachments(state.selectedWorkspaceId, state.selectedSessionId),
-      lastError: undefined,
       revision: state.revision + 1,
     };
 
@@ -2695,13 +3030,16 @@ function applyModelSettingsSnapshot(
   };
 }
 
+/** Empty only if there is no such file. One that can't be read throws, so that no edit replaces what it holds. */
 async function readProjectModelSettingsFile(workspacePath: string): Promise<Record<string, unknown>> {
+  const file = join(workspacePath, ".pi", "settings.json");
   try {
-    const raw = await readFile(join(workspacePath, ".pi", "settings.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
+    const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("no settings in it");
+    return parsed as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`Not saved. ${file} can't be read: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -2709,11 +3047,8 @@ async function updateProjectModelSettingsFile(
   workspacePath: string,
   updater: (settings: Record<string, unknown>) => Record<string, unknown>,
 ): Promise<void> {
-  const current = await readProjectModelSettingsFile(workspacePath);
-  const next = updater({ ...current });
-  const configDir = join(workspacePath, ".pi");
-  await mkdir(configDir, { recursive: true });
-  await writeFile(join(configDir, "settings.json"), `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  const file = join(workspacePath, ".pi", "settings.json");
+  await editSettingsFile(file, async () => updater(await readProjectModelSettingsFile(workspacePath)));
 }
 
 function mergeModelSettingsSnapshot(
@@ -2862,5 +3197,20 @@ function resolveSelectedSessionIdFromCatalog(
   ) {
     return preferredSessionId;
   }
-  return workspaceSessions[0]?.sessionRef.sessionId ?? "";
+  // An archived thread shows only when he opens it.
+  return workspaceSessions.find((session) => !session.archivedAt)?.sessionRef.sessionId ?? "";
+}
+
+/** The package an extension comes from, else its file or folder. */
+function extensionName({ path, origin, source }: RuntimeExtensionRecord["sourceInfo"]): string {
+  if (origin === "package") {
+    return source.replace(/^npm:/, "");
+  }
+  const file = basename(path);
+  return /^index\.[cm]?[jt]s$/.test(file) ? basename(dirname(path)) : file;
+}
+
+/** For the saves of every change: the next one, or the last one of the app, tries it again and tells. */
+function noteFailedSave(error: unknown): void {
+  console.warn("[alamelu-pi] Failed to save:", error);
 }

@@ -107,7 +107,7 @@ export function skillSlashCommand(name: string): string {
 export interface RuntimeSettingsSnapshot {
   readonly defaultProvider?: string;
   readonly defaultModelId?: string;
-  readonly defaultThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  readonly defaultThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   readonly enableSkillCommands: boolean;
   /** pi's own global auto-compaction switch. Defaults to true, as pi does. */
   readonly autoCompactionEnabled: boolean;
@@ -117,7 +117,7 @@ export interface RuntimeSettingsSnapshot {
 export interface ModelSettingsSnapshot {
   readonly defaultProvider?: string;
   readonly defaultModelId?: string;
-  readonly defaultThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  readonly defaultThinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   readonly enabledModelPatterns: readonly string[];
 }
 

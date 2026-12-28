@@ -20,6 +20,8 @@ interface ComposerSurfaceProps {
   readonly composerDraft: string;
   readonly setComposerDraft: (draft: string) => void;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
+  /** On its way: shown, but not to be changed. */
+  readonly locked?: boolean;
   readonly attachments: readonly ComposerAttachment[];
   readonly queuedMessages: readonly import("./desktop-state").QueuedComposerMessage[];
   readonly canEditQueuedMessages?: boolean;
@@ -65,6 +67,7 @@ export function ComposerSurface({
   composerDraft,
   setComposerDraft,
   composerRef,
+  locked,
   attachments,
   queuedMessages,
   canEditQueuedMessages = true,
@@ -205,6 +208,7 @@ export function ComposerSurface({
                 aria-label={`Remove ${attachment.name}`}
                 className="composer-attachment__remove"
                 type="button"
+                disabled={locked}
                 onClick={() => onRemoveAttachment(attachment.id)}
               >
                 ×
@@ -327,6 +331,7 @@ export function ComposerSurface({
           data-testid={textareaTestId}
           ref={composerRef}
           value={composerDraft}
+          readOnly={locked}
           onChange={(event) => {
             setComposerDraft(event.target.value);
           }}

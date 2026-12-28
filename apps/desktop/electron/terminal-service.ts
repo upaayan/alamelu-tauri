@@ -1,7 +1,8 @@
 import type { WebContents } from "electron";
 import { createRequire } from "node:module";
-import { accessSync, chmodSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { buildWslPathEnvironment, isWslPiExecutable } from "@alamelu-pi/pi-rpc-driver";
 import type {
   TerminalPanelSnapshot,
   TerminalSessionSnapshot,
@@ -9,7 +10,7 @@ import type {
   TerminalSize,
 } from "../src/ipc";
 import { desktopIpc } from "../src/ipc";
-import { appendTerminalReplay } from "../src/terminal-model";
+import { appendTerminalReplay, MAX_TERMINAL_WRITE_LENGTH } from "../src/terminal-model";
 
 type NodePty = typeof import("node-pty");
 type IPty = import("node-pty").IPty;
@@ -19,8 +20,14 @@ const require = createRequire(__filename);
 let nodePty: NodePty | undefined;
 
 const DEFAULT_TERMINAL_SIZE: TerminalSize = { cols: 80, rows: 24 };
-const MAX_WRITE_LENGTH = 128 * 1024;
 const MAX_TERMINAL_SESSIONS_PER_ROOT = 8;
+/** WSL's shell reads .bashrc, which may change the folder, so the folder is taken again after it. */
+const WSL_SHELL_ARGS = [
+  "--exec",
+  "bash",
+  "-lc",
+  `exec bash --rcfile <(echo '. ~/.bashrc; cd -- "\${ALAMELU_PI_FOLDER:?}" || exit 1') -i`,
+];
 
 interface TerminalRoot {
   readonly rootKey: string;
@@ -116,7 +123,7 @@ export class TerminalService {
 
   write(webContents: WebContents, terminalId: string, data: string): void {
     const session = this.requireOwnedSession(webContents, terminalId);
-    if (typeof data !== "string" || data.length === 0 || data.length > MAX_WRITE_LENGTH) {
+    if (typeof data !== "string" || data.length === 0 || data.length > MAX_TERMINAL_WRITE_LENGTH) {
       return;
     }
     session.pty?.write(data);
@@ -131,8 +138,9 @@ export class TerminalService {
 
   restart(webContents: WebContents, terminalId: string, size?: Partial<TerminalSize>): TerminalPanelSnapshot {
     const session = this.requireOwnedSession(webContents, terminalId);
+    const shell = this.resolveShell();
     this.disposePty(session);
-    session.shell = this.resolveShell();
+    session.shell = shell;
     session.title = this.defaultTitle(session);
     session.status = "running";
     session.replay = "";
@@ -259,12 +267,14 @@ export class TerminalService {
   private spawnPty(webContents: WebContents, session: TerminalSession): void {
     try {
       ensureNodePtySpawnHelperExecutable(this.options.isPackaged);
-      session.pty = loadNodePty().spawn(session.shell, [], {
+      const wsl = isWslPiExecutable(session.shell);
+      const env = buildTerminalEnv();
+      session.pty = loadNodePty().spawn(session.shell, wsl ? WSL_SHELL_ARGS : [], {
         name: "xterm-256color",
         cols: session.size.cols,
         rows: session.size.rows,
         cwd: session.cwd,
-        env: buildTerminalEnv(),
+        env: wsl ? buildWslPathEnvironment({ ...env, ALAMELU_PI_FOLDER: session.cwd }, ["ALAMELU_PI_FOLDER"]) : env,
       });
     } catch (error) {
       session.status = "error";
@@ -383,8 +393,7 @@ export class TerminalService {
     if (process.platform !== "win32" && !path.isAbsolute(shellPath)) {
       throw new Error(`Integrated terminal shell must be an absolute path: ${shellPath}`);
     }
-    ensureExecutable(shellPath);
-    return shellPath;
+    return findProgram(shellPath);
   }
 }
 
@@ -417,11 +426,34 @@ function ensureDirectory(directoryPath: string): void {
   }
 }
 
-function ensureExecutable(shellPath: string): void {
-  if (process.platform === "win32") {
-    return;
+/** The file to start for a shell, or an error: a restart asks before it ends the running terminal. */
+function findProgram(shell: string): string {
+  if (process.platform !== "win32") {
+    accessSync(shell, constants.X_OK);
+    if (!statSync(shell).isFile()) {
+      throw new Error(`Integrated terminal shell is not a program: ${shell}`);
+    }
+    return shell;
   }
-  accessSync(shellPath, constants.X_OK);
+  // As Windows does it: a bare name is looked for in the folders of PATH, and the ending may be left out.
+  const endings = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const complete = endings.some((ending) => shell.toLowerCase().endsWith(ending.toLowerCase()));
+  const names = complete ? [shell] : endings.map((ending) => shell + ending);
+  const folders = /[\\/]/.test(shell) ? [""] : (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const program = folders.flatMap((folder) => names.map((name) => path.join(folder, name))).find(isProgramFile);
+  if (!program) {
+    throw new Error(`Integrated terminal shell not found: ${shell}`);
+  }
+  return program;
+}
+
+/** Programs from the Microsoft Store are links that Windows can start but that can't be followed. */
+function isProgramFile(filePath: string): boolean {
+  try {
+    return !lstatSync(filePath).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function defaultShellForPlatform(): string {
@@ -449,6 +481,10 @@ function buildTerminalEnv(): Record<string, string> {
   env.TERM = "xterm-256color";
   delete env.TERMINFO;
   delete env.TERMINFO_DIRS;
+  // An app opened from the Finder has no locale, and a shell without one can't edit anything but plain ASCII.
+  if (process.platform !== "win32" && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) {
+    env.LANG = "en_US.UTF-8";
+  }
   return env;
 }
 

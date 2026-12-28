@@ -8,11 +8,17 @@ import type {
 
 export type SettingsSection = "appearance" | "general" | "providers" | "models" | "notifications";
 
+/** The bridge says "darwin" on a Mac and "linux" everywhere else, Windows included. */
+export const isMac = () => window.piApp?.platform === "darwin";
+
 export const THINKING_LEVELS: NonNullable<RuntimeSettingsSnapshot["defaultThinkingLevel"]>[] = [
+  "off",
+  "minimal",
   "low",
   "medium",
   "high",
   "xhigh",
+  "max",
 ];
 
 export function settingsPill(active: boolean): string {
@@ -50,7 +56,7 @@ export function sectionDescription(section: SettingsSection, workspaceName: stri
     case "models":
       return "Choose the default model and which models appear in pickers.";
     case "notifications":
-      return "Manage both macOS notification access and which background events should alert you.";
+      return "Choose which background events should alert you.";
     default:
       return "Keep the high-value app and runtime controls close to hand.";
   }

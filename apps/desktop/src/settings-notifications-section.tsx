@@ -1,6 +1,6 @@
 import type { DesktopNotificationPermissionStatus } from "./ipc";
 import type { NotificationPreferences } from "./desktop-state";
-import { SettingsGroup, SettingsRow } from "./settings-utils";
+import { isMac, SettingsGroup, SettingsRow } from "./settings-utils";
 
 interface SettingsNotificationsSectionProps {
   readonly notificationPreferences: NotificationPreferences;
@@ -24,6 +24,52 @@ export function SettingsNotificationsSection({
   const showAskMacOs = notificationPermissionStatus === "default";
   const showOpenSystemSettings = notificationPermissionStatus === "denied";
   const showRecoveryActions = showAskMacOs || showOpenSystemSettings;
+
+  const alerts = (
+    <SettingsGroup
+      title="In-app alerts"
+      description={isMac() ? "Choose which background events should try to notify once macOS access is enabled." : "Choose which background events should notify you."}
+    >
+      <SettingsRow title="Background completion" description="Notify when a background session finishes.">
+        <input
+          aria-label="Background completion"
+          checked={notificationPreferences.backgroundCompletion}
+          type="checkbox"
+          onChange={(event) => onSetNotificationPreferences({ backgroundCompletion: event.target.checked })}
+        />
+      </SettingsRow>
+      <SettingsRow title="Background failures" description="Notify when a background session fails.">
+        <input
+          aria-label="Background failures"
+          checked={notificationPreferences.backgroundFailure}
+          type="checkbox"
+          onChange={(event) => onSetNotificationPreferences({ backgroundFailure: event.target.checked })}
+        />
+      </SettingsRow>
+      <SettingsRow title="Needs input or approval" description="Notify when input is needed to continue.">
+        <input
+          aria-label="Needs input or approval"
+          checked={notificationPreferences.attentionNeeded}
+          type="checkbox"
+          onChange={(event) => onSetNotificationPreferences({ attentionNeeded: event.target.checked })}
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  );
+  if (!isMac()) {
+    // Windows tells an app nothing about it, so there is no state to show and nothing to ask for.
+    return (
+      <>
+        <SettingsGroup title="System">
+          <SettingsRow
+            title="Windows notifications"
+            description="Windows decides whether they appear. If none comes, look in Windows under Settings > System > Notifications."
+          />
+        </SettingsGroup>
+        {alerts}
+      </>
+    );
+  }
 
   return (
     <>
@@ -66,32 +112,7 @@ export function SettingsNotificationsSection({
         ) : null}
       </SettingsGroup>
 
-      <SettingsGroup title="In-app alerts" description="Choose which background events should try to notify once macOS access is enabled.">
-        <SettingsRow title="Background completion" description="Notify when a background session finishes.">
-          <input
-            aria-label="Background completion"
-            checked={notificationPreferences.backgroundCompletion}
-            type="checkbox"
-            onChange={(event) => onSetNotificationPreferences({ backgroundCompletion: event.target.checked })}
-          />
-        </SettingsRow>
-        <SettingsRow title="Background failures" description="Notify when a background session fails.">
-          <input
-            aria-label="Background failures"
-            checked={notificationPreferences.backgroundFailure}
-            type="checkbox"
-            onChange={(event) => onSetNotificationPreferences({ backgroundFailure: event.target.checked })}
-          />
-        </SettingsRow>
-        <SettingsRow title="Needs input or approval" description="Notify when input is needed to continue.">
-          <input
-            aria-label="Needs input or approval"
-            checked={notificationPreferences.attentionNeeded}
-            type="checkbox"
-            onChange={(event) => onSetNotificationPreferences({ attentionNeeded: event.target.checked })}
-          />
-        </SettingsRow>
-      </SettingsGroup>
+      {alerts}
     </>
   );
 }

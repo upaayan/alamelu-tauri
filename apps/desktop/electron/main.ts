@@ -37,12 +37,15 @@ import type { DesktopAppState, ThemeMode } from "../src/desktop-state";
 import { desktopIpc, getDesktopCommandFromShortcut } from "../src/ipc";
 import type { ProviderLoginResponse, ProviderLoginState } from "../src/ipc";
 import { SUPPORTED_COMPOSER_IMAGE_TYPES } from "../src/composer-attachments";
+import { openedFolder } from "../src/workspace-roots";
 import type {
   ComposerAttachment,
+  ComposerSendOptions,
   ComposerFileAttachment,
   ComposerImageAttachment,
   CreateSessionInput,
   CreateWorktreeInput,
+  ReadAttachments,
   RemoveWorktreeInput,
   StartThreadInput,
   WorkspaceSessionTarget,
@@ -568,7 +571,7 @@ async function pickWorkspaceViaDialog(): Promise<DesktopAppState> {
     return store.getState();
   }
   const nextState = await store.addWorkspace(result.filePaths[0] as string);
-  if (!nextState.selectedWorkspaceId) {
+  if (!nextState.selectedWorkspaceId || !openedFolder(nextState, result.filePaths[0] as string)) {
     return nextState;
   }
   const newThreadState =
@@ -941,12 +944,12 @@ app.whenReady().then(async () => {
       store.continueWithModel({ workspaceId, sessionId }, provider, modelId, thinkingLevel),
   );
   ipcMain.handle(desktopIpc.setModelPresets, (_event, presets) => store.setModelPresets(presets));
-  ipcMain.handle(desktopIpc.setDefaultModel, (_event, workspaceId: string, provider: string, modelId: string) =>
-    store.setDefaultModel(workspaceId, provider, modelId),
+  ipcMain.handle(desktopIpc.setDefaultModel, (_event, workspaceId: string, provider: string, modelId: string, scope) =>
+    store.setDefaultModel(workspaceId, provider, modelId, scope),
   );
   ipcMain.handle(
     desktopIpc.setDefaultThinkingLevel,
-    (_event, workspaceId: string, thinkingLevel) => store.setDefaultThinkingLevel(workspaceId, thinkingLevel),
+    (_event, workspaceId: string, thinkingLevel, scope) => store.setDefaultThinkingLevel(workspaceId, thinkingLevel, scope),
   );
   ipcMain.handle(
     desktopIpc.setSessionThinkingLevel,
@@ -986,8 +989,8 @@ app.whenReady().then(async () => {
   ipcMain.handle(desktopIpc.setEnableSkillCommands, (_event, workspaceId: string, enabled: boolean) =>
     store.setEnableSkillCommands(workspaceId, enabled),
   );
-  ipcMain.handle(desktopIpc.setScopedModelPatterns, (_event, workspaceId: string, patterns: readonly string[]) =>
-    store.setScopedModelPatterns(workspaceId, patterns),
+  ipcMain.handle(desktopIpc.setScopedModelPatterns, (_event, workspaceId: string, patterns: readonly string[], scope) =>
+    store.setScopedModelPatterns(workspaceId, patterns, scope),
   );
   ipcMain.handle(desktopIpc.setSkillEnabled, (_event, workspaceId: string, filePath: string, enabled: boolean) =>
     store.setSkillEnabled(workspaceId, filePath, enabled),
@@ -1008,7 +1011,7 @@ app.whenReady().then(async () => {
     const nextState = await store.setEnableTransparency(enabled);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (process.platform === "darwin") {
-        mainWindow.setVibrancy(enabled ? "under-window" : null);
+        mainWindow.setVibrancy(nextState.enableTransparency ? "under-window" : null);
       }
     }
     return nextState;
@@ -1071,27 +1074,26 @@ app.whenReady().then(async () => {
     }
     await shell.openPath(path.dirname(resolved));
   });
-  ipcMain.handle(desktopIpc.cancelCurrentRun, () => store.cancelCurrentRun());
-  ipcMain.handle(desktopIpc.pickComposerAttachments, async () => {
+  ipcMain.handle(desktopIpc.cancelCurrentRun, (_event, target?: WorkspaceSessionTarget) => store.cancelCurrentRun(target));
+  ipcMain.handle(desktopIpc.pickComposerAttachments, async (): Promise<ReadAttachments> => {
     const result = await dialog.showOpenDialog({
       properties: ["openFile", "multiSelections"],
       title: "Attach files",
     });
-    if (result.canceled || result.filePaths.length === 0) {
-      return store.getState();
+    if (result.canceled) {
+      return { attachments: [], refused: [] };
     }
-    const attachments = await Promise.all(result.filePaths.map(readComposerAttachment));
-    return store.addComposerAttachments(attachments);
+    return { attachments: await Promise.all(result.filePaths.map(readComposerAttachment)), refused: [] };
   });
   ipcMain.on(desktopIpc.readClipboardImage, (event) => {
     event.returnValue = readClipboardImageAttachment();
   });
-  ipcMain.handle(desktopIpc.addComposerAttachments, (_event, attachments: readonly ComposerAttachment[]) => {
+  ipcMain.handle(desktopIpc.addComposerAttachments, (_event, attachments: readonly ComposerAttachment[], target?: WorkspaceSessionTarget) => {
     const validated = attachments.flatMap(validateComposerAttachmentPayload);
-    return store.addComposerAttachments(validated);
+    return store.addComposerAttachments(validated, target);
   });
-  ipcMain.handle(desktopIpc.removeComposerAttachment, (_event, attachmentId: string) =>
-    store.removeComposerAttachment(attachmentId),
+  ipcMain.handle(desktopIpc.removeComposerAttachment, (_event, attachmentId: string, target?: WorkspaceSessionTarget) =>
+    store.removeComposerAttachment(attachmentId, target),
   );
   ipcMain.handle(desktopIpc.editQueuedComposerMessage, (_event, messageId: string, currentDraft?: string) =>
     store.editQueuedComposerMessage(messageId, currentDraft),
@@ -1105,12 +1107,13 @@ app.whenReady().then(async () => {
   ipcMain.handle(desktopIpc.steerQueuedComposerMessage, (_event, messageId: string) =>
     store.steerQueuedComposerMessage(messageId),
   );
-  ipcMain.handle(desktopIpc.updateComposerDraft, (_event, composerDraft: string) =>
-    store.updateComposerDraft(composerDraft),
+  ipcMain.handle(desktopIpc.updateComposerDraft, (_event, composerDraft: string, target?: WorkspaceSessionTarget, seen?: number) =>
+    store.updateComposerDraft(composerDraft, target, seen),
   );
   ipcMain.handle(
     desktopIpc.submitComposer,
-    (_event, text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) => store.submitComposer(text, options),
+    (_event, text: string, options?: ComposerSendOptions, target?: WorkspaceSessionTarget) =>
+      store.submitComposer(text, options, target),
   );
   ipcMain.handle(desktopIpc.getSessionTree, (_event, target: WorkspaceSessionTarget) =>
     store.getSessionTree(target),
@@ -1219,7 +1222,7 @@ app.on("before-quit", (event) => {
   quittingAfterStoreFlush = true;
   void store
     .shutdown()
-    .catch(() => undefined)
+    .catch((error: unknown) => console.error("[alamelu-pi] Not everything could be saved before quitting:", error))
     .finally(() => {
       app.quit();
     });

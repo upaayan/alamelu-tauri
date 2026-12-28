@@ -7,7 +7,6 @@ import {
   makeSummaryItem,
   makeToolItem,
   makeTranscriptMessage,
-  makeTranscriptMessageWithAttachments,
 } from "./app-store-utils";
 import { describeError } from "./user-facing-errors";
 
@@ -28,21 +27,8 @@ interface TimelineRuntimeState {
 }
 
 const COMPACTING_LABEL = "Compacting conversation…";
-
-export function appendUserMessage(
-  transcriptCache: Map<string, TranscriptMessage[]>,
-  sessionRef: SessionRef,
-  text: string,
-  attachments: NonNullable<Extract<TranscriptMessage, { kind: "message" }>["attachments"]> = [],
-): TranscriptMessage[] {
-  const key = sessionKey(sessionRef);
-  const transcript = [...(transcriptCache.get(key) ?? [])];
-  transcript.push(
-    attachments.length > 0 ? makeTranscriptMessageWithAttachments("user", text, attachments) : makeTranscriptMessage("user", text),
-  );
-  transcriptCache.set(key, transcript);
-  return transcript;
-}
+/** The same word the driver uses for a cut-off tool of a stored thread. */
+const INTERRUPTED_DETAIL = "Interrupted";
 
 export function appendQueuedUserMessage(
   transcriptCache: Map<string, TranscriptMessage[]>,
@@ -126,9 +112,15 @@ export function applyTimelineEvent(
   const currentMetrics = state.runMetricsBySession.get(key);
 
   switch (event.type) {
-    case "assistantMessageCompleted":
+    case "assistantMessageCompleted": {
+      const answerId = state.activeAssistantMessageBySession.get(key);
+      if (event.discarded && answerId) {
+        const index = transcript.findIndex((item) => item.id === answerId);
+        if (index >= 0) transcript.splice(index, 1);
+      }
       clearActiveAssistantMessage(state.activeAssistantMessageBySession, event.sessionRef);
       break;
+    }
     case "sessionOpened":
       transcript.push(makeActivityItem("Resumed session", { metadata: relativeDetail(event.timestamp) }));
       // Returning to a thread that is still compacting shows that state, not only the original start event.
@@ -153,7 +145,11 @@ export function applyTimelineEvent(
       break;
     }
     case "sessionUpdated":
-      if (event.snapshot.status === "running" && event.snapshot.runningRunId && !state.runningSinceBySession.has(key)) {
+      // A run is named from his Enter on, also before the agent has the message. One named here while the thread is at rest ended without a reply.
+      if (event.runId && event.snapshot.status !== "running") {
+        clearRunState(transcript, key, event.sessionRef, state);
+      }
+      if (event.snapshot.status === "running" && event.runId && !state.runningSinceBySession.has(key)) {
         state.runningSinceBySession.set(key, event.timestamp);
         state.runMetricsBySession.set(key, {
           startedAt: event.timestamp,
@@ -244,13 +240,22 @@ export function applyTimelineEvent(
       );
       break;
     }
-    case "sessionClosed":
+    case "sessionClosed": {
+      // Closing a thread at rest stops nothing.
+      if (!state.runningSinceBySession.has(key) && !state.compactingSinceBySession.has(key)) return;
       clearRunState(transcript, key, event.sessionRef, state);
       transcript.push(makeActivityItem("Stopped", { metadata: relativeDetail(event.timestamp) }));
       break;
+    }
     case "hostUiRequest":
       if (event.request.kind === "notify") {
-        transcript.push(makeActivityItem(event.request.message, { metadata: relativeDetail(event.timestamp) }));
+        const failure = event.request.level === "error" ? describeError(event.request.message) : undefined;
+        transcript.push(
+          makeActivityItem(failure?.headline ?? event.request.message, {
+            ...(failure ? { tone: "error" as const, detail: failure.detail } : {}),
+            metadata: relativeDetail(event.timestamp),
+          }),
+        );
       }
       break;
     default:
@@ -318,6 +323,10 @@ function clearRunState(
   state.activeWorkingActivityBySession.delete(key);
   state.runningSinceBySession.delete(key);
   state.runMetricsBySession.delete(key);
+  // Nobody will say how a tool ended that was cut off.
+  transcript.forEach((item, index) => {
+    if (item.kind === "tool" && item.status === "running") transcript[index] = { ...item, status: "error", detail: INTERRUPTED_DETAIL };
+  });
   // A terminal outcome must not leave a compaction row spinning.
   const compactionActivityId = state.activeCompactionActivityBySession.get(key);
   if (compactionActivityId) {

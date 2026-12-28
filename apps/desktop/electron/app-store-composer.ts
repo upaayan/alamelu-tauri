@@ -1,24 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { sessionKey } from "@alamelu-pi/session-driver";
-import type { SessionConfig, SessionMessageInput, SessionQueuedMessage, SessionRef } from "@alamelu-pi/session-driver";
+import type { SessionAttachment, SessionConfig, SessionMessageInput, SessionQueuedMessage, SessionRef } from "@alamelu-pi/session-driver";
 import CONTINUE_SETTINGS from "../src/continue-after-failure.json";
-import type { ComposerAttachment, DesktopAppState, QueuedComposerMessage, WorkspaceSessionTarget } from "../src/desktop-state";
+import type { ComposerAttachment, ComposerDraftChange, ComposerSendOptions, DesktopAppState, QueuedComposerMessage, WorkspaceSessionTarget } from "../src/desktop-state";
+import { joinDrafts } from "../src/string-utils";
 import { toSessionRef } from "./app-store-utils";
 import {
+  changeDraft,
   formatSessionConfigStatus,
   hasRuntimeSlashCommand,
   incompleteComposerCommandMessage,
   parseComposerCommand,
   resolveRuntimeSlashCommand,
 } from "../src/composer-commands";
-import { appendQueuedUserMessage, appendUserMessage, clearActiveAssistantMessage } from "./app-store-timeline";
+import { appendQueuedUserMessage, clearActiveAssistantMessage } from "./app-store-timeline";
 import {
   cloneComposerAttachments,
   makeActivityItem,
   previewFromTranscript,
   toSessionAttachments,
   toSessionQueuedMessages,
-  toTranscriptAttachments,
 } from "./app-store-utils";
 import type { AppStoreInternals } from "./app-store-internals";
 import {
@@ -29,78 +30,77 @@ import {
 
 /* ── Public methods ─────────────────────────────────────── */
 
+/** Comes with every key, so it saves in a moment and sends the window the whole state only when a red line goes. */
 export async function updateComposerDraft(
   store: AppStoreInternals,
-  composerDraft: string,
-): Promise<DesktopAppState> {
+  text: string,
+  target?: SessionRef,
+  seen?: number,
+): Promise<void> {
   await store.initialize();
-  const sessionRef = store.selectedSessionRef();
+  const sessionRef = target ?? store.selectedSessionRef();
+  const onScreen = !sessionRef || sameSession(store.selectedSessionRef(), sessionRef);
+  const showedError = onScreen && store.state.lastError !== undefined;
+  const composerDraft = sessionRef ? withUnseenChanges(store, sessionRef, text, seen) : text;
   if (sessionRef) {
-    const key = sessionKey(sessionRef);
-    if (composerDraft) {
-      store.sessionState.composerDraftsBySession.set(key, composerDraft);
-    } else {
-      store.sessionState.composerDraftsBySession.delete(key);
-    }
+    saveDraft(store, sessionRef, composerDraft);
+    store.clearSessionError(sessionRef);
   }
-  store.state = {
-    ...store.state,
-    composerDraft,
-    composerDraftSyncSource: "persist",
-    composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
-    lastError: undefined,
-    revision: store.state.revision + 1,
-  };
+  if (onScreen) {
+    store.state = {
+      ...store.state,
+      composerDraft,
+      composerDraftSyncSource: "persist",
+      composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
+      lastError: undefined,
+      revision: store.state.revision + 1,
+    };
+  }
   store.schedulePersistUiState();
-  return store.emit();
+  if (showedError || !target) {
+    store.emit();
+  }
 }
 
 export async function addComposerAttachments(
   store: AppStoreInternals,
   attachments: readonly ComposerAttachment[],
+  target?: SessionRef,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const sessionRef = store.selectedSessionRef();
+  const sessionRef = target ?? store.selectedSessionRef();
   if (!sessionRef || attachments.length === 0) {
     return store.emit();
   }
-
-  const key = sessionKey(sessionRef);
-  const existing = store.sessionState.composerAttachmentsBySession.get(key) ?? [];
-  const next = [...existing, ...attachments];
-  store.sessionState.composerAttachmentsBySession.set(key, next);
-  store.state = {
-    ...store.state,
-    composerAttachments: cloneComposerAttachments(next),
-    revision: store.state.revision + 1,
-  };
-  await store.persistComposerAttachments(key, next);
-  return store.emit();
+  return changeAttachments(store, sessionRef, (attached) => [...attached, ...attachments]);
 }
 
 export async function removeComposerAttachment(
   store: AppStoreInternals,
   attachmentId: string,
+  target?: SessionRef,
 ): Promise<DesktopAppState> {
   await store.initialize();
-  const sessionRef = store.selectedSessionRef();
+  const sessionRef = target ?? store.selectedSessionRef();
   if (!sessionRef) {
     return store.emit();
   }
+  return changeAttachments(store, sessionRef, (attached) => attached.filter((attachment) => attachment.id !== attachmentId));
+}
 
+async function changeAttachments(
+  store: AppStoreInternals,
+  sessionRef: SessionRef,
+  change: (attached: readonly ComposerAttachment[]) => readonly ComposerAttachment[],
+): Promise<DesktopAppState> {
   const key = sessionKey(sessionRef);
-  const existing = store.sessionState.composerAttachmentsBySession.get(key) ?? [];
-  const next = existing.filter((attachment) => attachment.id !== attachmentId);
-  if (next.length > 0) {
-    store.sessionState.composerAttachmentsBySession.set(key, next);
-  } else {
-    store.sessionState.composerAttachmentsBySession.delete(key);
+  try {
+    await store.ensureComposerAttachmentsLoaded(sessionRef);
+  } catch (error) {
+    return store.withError(error, sessionRef, "opening");
   }
-  store.state = {
-    ...store.state,
-    composerAttachments: cloneComposerAttachments(next),
-    revision: store.state.revision + 1,
-  };
+  const next = change(store.sessionState.composerAttachmentsBySession.get(key) ?? []);
+  setAttachments(store, sessionRef, next);
   await store.persistComposerAttachments(key, next);
   return store.emit();
 }
@@ -130,6 +130,7 @@ export async function editQueuedComposerMessage(
   store.sessionState.composerDraftsBySession.set(key, message.text);
   store.sessionState.composerAttachmentsBySession.set(key, cloneComposerAttachments(message.attachments));
   await store.persistComposerAttachments(key, message.attachments);
+  store.clearSessionError(sessionRef);
 
   return store.refreshState({
     composerDraft: message.text,
@@ -166,6 +167,7 @@ export async function cancelQueuedComposerEdit(
     store.sessionState.composerAttachmentsBySession.delete(key);
   }
   await store.persistComposerAttachments(key, editState.restoreAttachments);
+  store.clearSessionError(sessionRef);
 
   return store.refreshState({
     composerDraft: editState.restoreDraft,
@@ -205,6 +207,7 @@ export async function removeQueuedComposerMessage(
     await store.persistComposerAttachments(key, editState.restoreAttachments);
   }
 
+  store.clearSessionError(sessionRef);
   await store.driver.replaceQueuedMessages(sessionRef, toSessionQueuedMessages(next));
   return store.refreshState({
     ...(editState?.messageId === messageId
@@ -250,6 +253,7 @@ export async function steerQueuedComposerMessage(
   }
 
   try {
+    store.clearSessionError(sessionRef);
     await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
     return store.refreshState({
       clearLastError: true,
@@ -257,82 +261,95 @@ export async function steerQueuedComposerMessage(
     });
   } catch (error) {
     if (optimisticSteerMessage) {
-      removeOptimisticQueuedUserMessage(store, sessionRef, optimisticSteerMessage.id);
+      takeBackRow(store, sessionRef, optimisticSteerMessage.id);
     }
-    return store.withError(error);
+    return store.withError(error, sessionRef);
   }
 }
 
 export async function submitComposer(
   store: AppStoreInternals,
   textInput: string,
-  options: {
-    readonly deliverAs?: "steer" | "followUp";
-  } = {},
+  { deliverAs = "followUp", attachmentIds, seen }: ComposerSendOptions = {},
+  target?: SessionRef,
 ): Promise<DesktopAppState> {
   await store.initialize();
   const text = textInput.trim();
-  const sessionRef = store.selectedSessionRef();
-  const attachments = sessionRef
-    ? store.sessionState.composerAttachmentsBySession.get(sessionKey(sessionRef)) ?? []
-    : [];
+  const sessionRef = target ?? store.selectedSessionRef();
+  if (!sessionRef) {
+    return text ? store.withError("Create or select a session before sending a message.") : store.emit();
+  }
+
+  const key = sessionKey(sessionRef);
+  // What is sent leaves the box before anything is waited for: what he types or adds from now on is the next message.
+  saveDraft(store, sessionRef, withUnseenChanges(store, sessionRef, "", seen));
+  if (!store.sessionState.composerAttachmentsBySession.has(key)) {
+    // Only when the thread could not be opened before. The text goes back alone: what is on the disk stays as it is.
+    try {
+      await store.ensureComposerAttachmentsLoaded(sessionRef);
+      if (attachmentIds && store.sessionState.composerAttachmentsBySession.get(key)?.length) {
+        throw new Error("The attachments saved with this message are back in the box now. Nothing was sent: look at them and send again.");
+      }
+    } catch (error) {
+      recordDraftChange(store, sessionRef, { text: textInput });
+      return store.withError(error, sessionRef, "opening");
+    }
+  }
+  const attached = store.sessionState.composerAttachmentsBySession.get(key) ?? [];
+  const attachments = attachmentIds ? attached.filter(({ id }) => attachmentIds.includes(id)) : attached;
   if (!text && attachments.length === 0) {
     return store.emit();
   }
-  if (!sessionRef) {
-    return store.withError("Create or select a session before sending a message.");
-  }
-
   const runtime = store.runtimeByWorkspace.get(sessionRef.workspaceId);
-  const sessionCommands = store.sessionState.sessionCommandsBySession.get(sessionKey(sessionRef)) ?? [];
+  const sessionCommands = store.sessionState.sessionCommandsBySession.get(key) ?? [];
   const runtimeSlashCommand = hasRuntimeSlashCommand(text, runtime, sessionCommands);
   const resolvedRuntimeSlashCommand = runtimeSlashCommand
     ? resolveRuntimeSlashCommand(text, runtime, sessionCommands)
     : undefined;
 
-  if (text.startsWith("/") && !runtimeSlashCommand) {
+  store.clearSessionError(sessionRef);
+
+  // Decided before any wait: a path such as /tmp/notes.md is a message, and takes its place among them.
+  if (!runtimeSlashCommand && (parseComposerCommand(textInput) || incompleteComposerCommandMessage(textInput))) {
     // A host command that throws must surface in the banner, not vanish silently.
     try {
-      const handled = await runComposerCommand(store, sessionRef, textInput);
-      if (handled) {
-        return handled;
-      }
+      await store.sessionState.sendsUnderWay.get(key);
+      return await runComposerCommand(store, sessionRef, textInput);
     } catch (error) {
-      return store.withError(error);
+      await putInBox(store, sessionRef, textInput, []);
+      return store.withError(error, sessionRef);
     }
   }
 
-  const key = sessionKey(sessionRef);
-  const selectedSession = store.sessionFromState(sessionRef);
-  const isRunning = selectedSession?.status === "running";
+  setAttachments(store, sessionRef, attached.filter((attachment) => !attachments.includes(attachment)));
   const editingState = store.getQueuedComposerEditState(sessionRef);
-  let optimisticSteerMessage: SessionQueuedMessage | undefined;
+  const messageId = editingState?.messageId ?? randomUUID();
+  let attachmentsSaved: Promise<void> = Promise.resolve();
   try {
+    if (store.sessionState.changesByHand.has(key)) {
+      throw new Error("pi is still taking your last pick in this thread. Nothing was sent. Try again in a moment.");
+    }
     if (resolvedRuntimeSlashCommand) {
       const learnedCompatibility = store.getLearnedRuntimeCommandCompatibility(sessionRef.workspaceId, resolvedRuntimeSlashCommand);
       if (learnedCompatibility?.status === "terminal-only") {
-        store.sessionState.composerDraftsBySession.set(key, textInput);
-        if (attachments.length > 0) {
-          store.sessionState.composerAttachmentsBySession.set(key, cloneComposerAttachments(attachments));
-          await store.persistComposerAttachments(key, attachments);
-        }
-        store.state = {
-          ...store.state,
-          composerDraft: textInput,
-          composerDraftSyncSource: "command",
-          composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
-          composerAttachments: cloneComposerAttachments(attachments),
-          revision: store.state.revision + 1,
-        };
-        return store.withError(learnedCompatibility.message);
+        throw new Error(learnedCompatibility.message);
       }
-
-      store.beginRuntimeCommandExecution(sessionRef, resolvedRuntimeSlashCommand);
     }
 
-    if (isRunning && !resolvedRuntimeSlashCommand) {
-      const deliverAs = options.deliverAs ?? "followUp";
+    const endTurn = await takeTurn(store, key);
+    try {
+      await prepareForMessage(store, sessionRef);
+    } finally {
+      endTurn();
+    }
+    // Nothing is waited for between this and the driver, so of two messages sent one right after the other the second finds the thread busy.
+    attachmentsSaved = store.persistComposerAttachments(key, store.sessionState.composerAttachmentsBySession.get(key) ?? []);
+    const isRunning = store.sessionFromState(sessionRef)?.status === "running";
+
+    // pi queues everything but the commands of extensions.
+    if (isRunning && resolvedRuntimeSlashCommand?.source !== "extension") {
       const nextMessage = buildQueuedComposerMessage({
+        id: messageId,
         existing: editingState
           ? store.getQueuedComposerMessages(sessionRef).find((message) => message.id === editingState.messageId)
           : undefined,
@@ -340,82 +357,64 @@ export async function submitComposer(
         attachments,
         mode: deliverAs,
       });
-      const nextQueuedMessages = editingState
-        ? replaceQueuedComposerMessage(
-            store.getQueuedComposerMessages(sessionRef),
-            editingState.messageId,
-            nextMessage,
-          )
-        : [
-            ...store.getQueuedComposerMessages(sessionRef),
-            nextMessage,
-          ];
-
-      store.sessionState.composerDraftsBySession.delete(key);
-      store.sessionState.composerAttachmentsBySession.delete(key);
-      store.setQueuedComposerEditState(sessionRef, undefined);
-      await store.persistComposerAttachments(key, []);
-      const nextSessionQueuedMessages = toSessionQueuedMessages(nextQueuedMessages);
       // Both steer and follow-up are echoed immediately; otherwise a message typed
       // during a run disappears until (or unless) the driver reports it back.
-      optimisticSteerMessage = deliverAs
-        ? nextSessionQueuedMessages.find((message) => message.id === nextMessage.id)
-        : undefined;
-      if (optimisticSteerMessage) {
-        appendQueuedUserMessage(store.sessionState.transcriptCache, sessionRef, optimisticSteerMessage);
-        store.publishSelectedTranscriptFor(sessionRef);
-        store.persistTranscriptCacheForSession(sessionRef);
-      }
+      showUserMessage(store, sessionRef, nextMessage);
       if (editingState) {
-        await store.driver.replaceQueuedMessages(sessionRef, nextSessionQueuedMessages);
+        store.setQueuedComposerEditState(sessionRef, undefined);
+        await store.driver.replaceQueuedMessages(
+          sessionRef,
+          toSessionQueuedMessages(replaceQueuedComposerMessage(store.getQueuedComposerMessages(sessionRef), messageId, nextMessage)),
+        );
       } else {
         await sendAndEndOffer(store, sessionRef, {
-          id: nextMessage.id,
+          id: messageId,
           text,
           attachments: toSessionAttachments(attachments),
           deliverAs,
         });
       }
-      return store.refreshState({
-        clearLastError: true,
-        markSelectedSessionViewed: false,
-      });
-    }
-
-    await sendMessageToSession(store, sessionRef, text, attachments);
-    const runtimeCommandOutcome = resolvedRuntimeSlashCommand
-      ? store.finishRuntimeCommandExecution(sessionRef)
-      : undefined;
-    if (runtimeSlashCommand) {
-      await store.refreshSessionCommandsFor(sessionRef);
-    }
-    return store.refreshState({
-      clearLastError: !runtimeCommandOutcome?.blockedMessage,
-      markSelectedSessionViewed: false,
-    });
-  } catch (error) {
-    if (resolvedRuntimeSlashCommand) {
-      store.finishRuntimeCommandExecution(sessionRef);
-    }
-    if (textInput) {
-      // Also in the state the message box is refilled from, or the unsent text would vanish from the screen.
-      store.sessionState.composerDraftsBySession.set(key, textInput);
-      if (sameSession(store.selectedSessionRef(), sessionRef)) {
-        store.state = { ...store.state, composerDraft: textInput };
+    } else {
+      if (resolvedRuntimeSlashCommand) {
+        store.beginRuntimeCommandExecution(sessionRef, resolvedRuntimeSlashCommand);
       }
+      await sendMessageToSession(store, sessionRef, text, attachments, messageId);
     }
-    if (attachments.length > 0) {
-      store.sessionState.composerAttachmentsBySession.set(key, cloneComposerAttachments(attachments));
-      await store.persistComposerAttachments(key, attachments);
-    }
+  } catch (error) {
+    store.finishRuntimeCommandExecution(sessionRef);
     if (editingState) {
       store.setQueuedComposerEditState(sessionRef, editingState);
     }
-    if (optimisticSteerMessage) {
-      removeOptimisticQueuedUserMessage(store, sessionRef, optimisticSteerMessage.id);
-    }
-    return store.withError(error);
+    await attachmentsSaved.catch(() => undefined);
+    await returnMessagesToBox(store, sessionRef, [{ id: messageId, text: textInput, attachments }]);
+    return store.withError(error, sessionRef);
   }
+
+  // The driver has the message. Whatever fails from here on is no refusal, so nothing goes back into the box.
+  return store.withErrorHandling(async () => {
+    await attachmentsSaved;
+    store.finishRuntimeCommandExecution(sessionRef);
+    if (runtimeSlashCommand) {
+      await store.refreshSessionCommandsFor(sessionRef);
+    }
+    return store.refreshState({ markSelectedSessionViewed: false });
+  }, sessionRef);
+}
+
+/**
+ * Messages that never reached pi go back into their thread's box, before what he has written since, and their rows leave the thread.
+ * The driver returns the waiting ones after a stop or a failure, and pi may refuse one later.
+ */
+export async function returnMessagesToBox(
+  store: AppStoreInternals,
+  sessionRef: SessionRef,
+  messages: readonly Pick<SessionMessageInput, "id" | "text" | "attachments">[],
+): Promise<void> {
+  for (const { id } of messages) {
+    takeBackRow(store, sessionRef, id);
+  }
+  const text = messages.reduce((texts, message) => joinDrafts(texts, message.text), "");
+  await putInBox(store, sessionRef, text, messages.flatMap(toComposerAttachments));
 }
 
 export async function setSessionModel(
@@ -428,6 +427,7 @@ export async function setSessionModel(
   await store.initialize();
   const sessionRef = toSessionRef(target);
   const key = sessionKey(sessionRef);
+  store.clearSessionError(sessionRef);
 
   return store.withErrorHandling(() => changeByHand(store, key, async () => {
     // Model controls can be used before the selected thread has been opened by
@@ -437,15 +437,15 @@ export async function setSessionModel(
 
     const { label, decision } = await switchModel(store, sessionRef, provider, modelId, thinkingLevel);
     // The window knows what is in the message box now, and clears a typed /model itself.
-    const next = finishComposerCommand(store, sessionRef, key, label, true);
+    const next = finishComposerCommand(store, sessionRef, key, label);
     // The switch is allowed, but the user still needs to know what might bite.
-    return decision.verdict === "warn" && decision.reason ? store.withError(new Error(decision.reason)) : next;
-  }));
+    return decision.verdict === "warn" && decision.reason ? store.withError(new Error(decision.reason), sessionRef) : next;
+  }), sessionRef);
 }
 
 /**
  * His click on "Continue with another model": the switch, then one message. Nothing is sent unless the model, and a preset's level
- * with it, are really set. What waits in the message box stays there.
+ * with it, are really set. What waits in the message box stays there, but for the message pi refused, which is the one that goes out.
  */
 export async function continueWithModel(
   store: AppStoreInternals,
@@ -458,8 +458,8 @@ export async function continueWithModel(
   const sessionRef = toSessionRef(target);
   const key = sessionKey(sessionRef);
   const failed = store.sessionState.failedRunBySession.get(key);
-  // A second click while the first one is under way must not send a second time.
-  if (!failed || store.sessionState.continuingSessions.has(key)) {
+  // A second click while the first one is under way must not send a second time. A message on its way ends the offer.
+  if (!failed || store.sessionState.continuingSessions.has(key) || store.sessionState.sendsUnderWay.has(key)) {
     return store.emit();
   }
   if (store.sessionState.changesByHand.has(key)) {
@@ -475,16 +475,17 @@ export async function continueWithModel(
       }
       // A message sent meanwhile has ended the offer.
       if (store.sessionState.failedRunBySession.get(key) !== failed) return store.refreshState({ markSelectedSessionViewed: false });
+      await prepareForMessage(store, sessionRef);
       appendLocalActivity(store, sessionRef, label);
       store.sessionState.sessionErrorsBySession.delete(key);
       if (failed.refusedMessage) {
-        // As pi had it. It is still on the screen as his last message.
-        await sendAndEndOffer(store, sessionRef, failed.refusedMessage);
+        await sendRefusedMessage(store, sessionRef, failed.refusedMessage);
       } else {
-        await sendMessageToSession(store, sessionRef, CONTINUE_SETTINGS.message, [], { keepComposer: true });
+        await sendMessageToSession(store, sessionRef, CONTINUE_SETTINGS.message, []);
       }
     } finally {
       store.sessionState.continuingSessions.delete(key);
+      store.closeRestingArchivedThreads(sessionRef);
     }
     return store.refreshState({ markSelectedSessionViewed: false });
   }, sessionRef);
@@ -497,32 +498,28 @@ export async function setSessionThinkingLevel(
 ): Promise<DesktopAppState> {
   await store.initialize();
   const key = sessionKey(sessionRef);
+  store.clearSessionError(sessionRef);
   return store.withErrorHandling(() => changeByHand(store, key, async () => {
     await store.ensureSessionReady(sessionRef);
     const config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, thinkingLevel));
-    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`, true);
-  }));
+    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`);
+  }), sessionRef);
 }
 
-export async function cancelCurrentRun(store: AppStoreInternals): Promise<DesktopAppState> {
+export async function cancelCurrentRun(store: AppStoreInternals, target?: SessionRef): Promise<DesktopAppState> {
   await store.initialize();
-  const sessionRef = store.selectedSessionRef();
+  const sessionRef = target ?? store.selectedSessionRef();
   if (!sessionRef) {
     return store.emit();
   }
 
   return store.withErrorHandling(async () => {
+    store.clearSessionError(sessionRef);
     await store.driver.cancelCurrentRun(sessionRef);
     clearActiveAssistantMessage(store.sessionState.activeAssistantMessageBySession, sessionRef);
-    store.sessionState.sessionErrorsBySession.delete(sessionKey(sessionRef));
-    store.state = {
-      ...store.state,
-      lastError: undefined,
-      revision: store.state.revision + 1,
-    };
     store.schedulePersistUiState();
     return store.emit();
-  });
+  }, sessionRef);
 }
 
 /* ── Internal helpers ───────────────────────────────────── */
@@ -559,9 +556,25 @@ function takeUpConfig(store: AppStoreInternals, sessionRef: SessionRef, config: 
   return config;
 }
 
+/** The messages of a thread leave in the order he sent them, also when it has to be made ready for the first. Ends with the returned function. */
+async function takeTurn(store: AppStoreInternals, key: string): Promise<() => void> {
+  const { sendsUnderWay } = store.sessionState;
+  const earlier = sendsUnderWay.get(key);
+  let endTurn = () => {};
+  const turn = new Promise<void>((resolve) => {
+    endTurn = () => {
+      if (sendsUnderWay.get(key) === turn) sendsUnderWay.delete(key);
+      resolve();
+    };
+  });
+  sendsUnderWay.set(key, turn);
+  await earlier;
+  return endTurn;
+}
+
 /**
  * A model or level picked by hand. In one thread it and a click on the offer keep each other out until they are done, or the message
- * could go to a model he didn't choose for it.
+ * could go to a model he didn't choose for it. A message sent before the pick leaves before it.
  */
 async function changeByHand<T>(store: AppStoreInternals, key: string, change: () => Promise<T>): Promise<T> {
   const { changesByHand, continuingSessions } = store.sessionState;
@@ -570,11 +583,13 @@ async function changeByHand<T>(store: AppStoreInternals, key: string, change: ()
   }
   changesByHand.set(key, (changesByHand.get(key) ?? 0) + 1);
   try {
+    await store.sessionState.sendsUnderWay.get(key);
     return await change();
   } finally {
     const left = changesByHand.get(key)! - 1;
     if (left) changesByHand.set(key, left);
     else changesByHand.delete(key);
+    store.closeRestingArchivedThreads();
   }
 }
 
@@ -619,57 +634,139 @@ async function preflightModelSwitch(
   );
 }
 
+/** The thread has to be ready for it. Throws when the message did not get out; its row is gone by then. */
 export async function sendMessageToSession(
   store: AppStoreInternals,
   sessionRef: SessionRef,
   text: string,
   attachments: readonly ComposerAttachment[],
-  options: {
-    readonly rollbackOptimisticMessageOnError?: boolean;
-    /** The message isn't from the message box, so what waits there stays. */
-    readonly keepComposer?: boolean;
-  } = {},
+  id: string = randomUUID(),
 ): Promise<void> {
+  showUserMessage(store, sessionRef, buildQueuedComposerMessage({ id, text, attachments, mode: "followUp" }));
+  // A command sent into a running answer is refused, and the answer goes on in its row.
+  if (store.sessionFromState(sessionRef)?.status !== "running") {
+    clearActiveAssistantMessage(store.sessionState.activeAssistantMessageBySession, sessionRef);
+  }
+  try {
+    await sendAndEndOffer(store, sessionRef, {
+      id,
+      text,
+      attachments: toSessionAttachments(attachments),
+    });
+  } catch (error) {
+    takeBackRow(store, sessionRef, id);
+    throw error;
+  }
+}
+
+async function prepareForMessage(store: AppStoreInternals, sessionRef: SessionRef): Promise<void> {
   const key = sessionKey(sessionRef);
-  const rollbackOptimisticMessageOnError = options.rollbackOptimisticMessageOnError ?? true;
-  if (!store.sessionState.loadedTranscriptKeys.has(key)) {
+  // An archived thread keeps its transcript, but not its pi.
+  if (!store.sessionState.loadedTranscriptKeys.has(key) || !store.sessionState.sessionSubscriptions.has(key)) {
     await store.ensureSessionReady(sessionRef);
   }
   if (store.sessionFromState(sessionRef)?.archivedAt) {
     await store.driver.unarchiveSession(sessionRef);
   }
-  appendUserMessage(
-    store.sessionState.transcriptCache,
-    sessionRef,
-    text,
-    toTranscriptAttachments(attachments),
-  );
-  store.publishSelectedTranscriptFor(sessionRef);
-  store.persistTranscriptCacheForSession(sessionRef);
-  clearActiveAssistantMessage(store.sessionState.activeAssistantMessageBySession, sessionRef);
-  store.sessionState.sessionErrorsBySession.delete(key);
-  if (!options.keepComposer) {
-    store.sessionState.composerDraftsBySession.delete(key);
-    store.sessionState.composerAttachmentsBySession.delete(key);
-    await store.persistComposerAttachments(key, []);
-  }
+}
+
+/** The message pi refused, sent again as it was. It has waited in the box since then and leaves it; what else is there stays. */
+async function sendRefusedMessage(store: AppStoreInternals, sessionRef: SessionRef, message: SessionMessageInput): Promise<void> {
+  const key = sessionKey(sessionRef);
+  const draft = store.sessionState.composerDraftsBySession.get(key) ?? "";
+  recordDraftChange(store, sessionRef, { text: message.text, taken: true });
+  const waited = draft !== (store.sessionState.composerDraftsBySession.get(key) ?? "");
+  const attachments = store.sessionState.composerAttachmentsBySession.get(key) ?? [];
+  const itsAttachments = attachments.filter(({ id }) => id.startsWith(`${message.id}:`));
+  setAttachments(store, sessionRef, attachments.filter((attachment) => !itsAttachments.includes(attachment)));
+  store.emit();
   try {
-    await sendAndEndOffer(store, sessionRef, {
-      text,
-      attachments: toSessionAttachments(attachments),
-    });
+    await store.persistComposerAttachments(key, store.sessionState.composerAttachmentsBySession.get(key) ?? []);
+    await sendMessageToSession(store, sessionRef, message.text, toComposerAttachments(message));
   } catch (error) {
-    if (rollbackOptimisticMessageOnError) {
-      const transcript = store.sessionState.transcriptCache.get(key) ?? [];
-      store.sessionState.transcriptCache.set(key, transcript.slice(0, -1));
-      store.publishSelectedTranscriptFor(sessionRef);
-      store.persistTranscriptCacheForSession(sessionRef);
-    }
+    await putInBox(store, sessionRef, waited ? message.text : "", itsAttachments);
     throw error;
   }
 }
 
+/** Shows his message in the thread at once, under the id the driver gets with it. */
+function showUserMessage(store: AppStoreInternals, sessionRef: SessionRef, message: QueuedComposerMessage): void {
+  const [row] = toSessionQueuedMessages([message]);
+  if (row) appendQueuedUserMessage(store.sessionState.transcriptCache, sessionRef, row);
+  store.publishSelectedTranscriptFor(sessionRef);
+  store.persistTranscriptCacheForSession(sessionRef);
+}
+
+function takeBackRow(store: AppStoreInternals, sessionRef: SessionRef, messageId: string | undefined): void {
+  const key = sessionKey(sessionRef);
+  const transcript = store.sessionState.transcriptCache.get(key);
+  if (!transcript?.some((message) => message.id === messageId)) {
+    return;
+  }
+  store.sessionState.transcriptCache.set(
+    key,
+    transcript.filter((message) => message.id !== messageId),
+  );
+  store.publishSelectedTranscriptFor(sessionRef);
+  store.persistTranscriptCacheForSession(sessionRef);
+}
+
+function saveDraft(store: AppStoreInternals, sessionRef: SessionRef, text: string): void {
+  const drafts = store.sessionState.composerDraftsBySession;
+  if (text) drafts.set(sessionKey(sessionRef), text);
+  else drafts.delete(sessionKey(sessionRef));
+  if (sameSession(store.selectedSessionRef(), sessionRef)) store.state = { ...store.state, composerDraft: text };
+}
+
+/** The store's own change of a draft, noted for the window. */
+function recordDraftChange(store: AppStoreInternals, sessionRef: SessionRef, change: Pick<ComposerDraftChange, "text" | "taken">): void {
+  const key = sessionKey(sessionRef);
+  saveDraft(store, sessionRef, changeDraft(store.sessionState.composerDraftsBySession.get(key) ?? "", change));
+  store.sessionState.draftChangeCount += 1;
+  store.state = {
+    ...store.state,
+    composerDraftChanges: [...store.state.composerDraftChanges, { id: store.sessionState.draftChangeCount, sessionKey: key, ...change }],
+  };
+}
+
+/** What the window sends was written before it had seen the later changes, so they come to it here. The earlier ones have done their work. */
+function withUnseenChanges(store: AppStoreInternals, sessionRef: SessionRef, text: string, seen = Infinity): string {
+  const key = sessionKey(sessionRef);
+  const composerDraftChanges = store.state.composerDraftChanges.filter((change) => change.sessionKey !== key || change.id > seen);
+  store.state = { ...store.state, composerDraftChanges };
+  return composerDraftChanges.filter((change) => change.sessionKey === key).reduce(changeDraft, text);
+}
+
+function setAttachments(store: AppStoreInternals, sessionRef: SessionRef, attachments: readonly ComposerAttachment[]): void {
+  // Also when there are none left, or those that were just sent would be read again from the disk.
+  store.sessionState.composerAttachmentsBySession.set(sessionKey(sessionRef), [...attachments]);
+  if (sameSession(store.selectedSessionRef(), sessionRef)) {
+    store.state = { ...store.state, composerAttachments: cloneComposerAttachments(attachments), revision: store.state.revision + 1 };
+  }
+}
+
+/** Before what is there now. */
+async function putInBox(
+  store: AppStoreInternals,
+  sessionRef: SessionRef,
+  text: string,
+  attachments: readonly ComposerAttachment[],
+): Promise<void> {
+  const key = sessionKey(sessionRef);
+  const nextAttachments = [...attachments, ...(store.sessionState.composerAttachmentsBySession.get(key) ?? [])];
+  if (text) recordDraftChange(store, sessionRef, { text });
+  setAttachments(store, sessionRef, nextAttachments);
+  store.emit();
+  await store.persistComposerAttachments(key, nextAttachments);
+}
+
+/** For the box, where each one has an id; it starts with that of its message. */
+function toComposerAttachments({ id = randomUUID(), attachments = [] }: Pick<SessionMessageInput, "id" | "attachments">): ComposerAttachment[] {
+  return attachments.map((attachment, index) => ({ ...attachment, id: `${id}:${index}`, name: attachment.name ?? `Image ${index + 1}` }));
+}
+
 function buildQueuedComposerMessage(options: {
+  readonly id: string;
   readonly text: string;
   readonly attachments: readonly ComposerAttachment[];
   readonly mode: "steer" | "followUp";
@@ -677,7 +774,7 @@ function buildQueuedComposerMessage(options: {
 }): QueuedComposerMessage {
   const timestamp = new Date().toISOString();
   return {
-    id: options.existing?.id ?? randomUUID(),
+    id: options.id,
     text: options.text,
     mode: options.mode,
     attachments: cloneComposerAttachments(options.attachments),
@@ -694,77 +791,32 @@ function replaceQueuedComposerMessage(
   return messages.map((message) => (message.id === messageId ? replacement : message));
 }
 
-function removeOptimisticQueuedUserMessage(
-  store: AppStoreInternals,
-  sessionRef: SessionRef,
-  messageId: string,
-): void {
-  const key = sessionKey(sessionRef);
-  const transcript = store.sessionState.transcriptCache.get(key) ?? [];
-  store.sessionState.transcriptCache.set(
-    key,
-    transcript.filter((message) => message.id !== messageId),
-  );
-  store.publishSelectedTranscriptFor(sessionRef);
-  store.persistTranscriptCacheForSession(sessionRef);
-}
-
 function sameSession(left: SessionRef | undefined, right: SessionRef): boolean {
   return left?.workspaceId === right.workspaceId && left.sessionId === right.sessionId;
-}
-
-/**
- * A sent /model or /thinking; `change` gives the line for the thread. Sending has emptied the box, so the saved copy goes too. If pi refuses,
- * the whole command comes back, unless he has typed something since then.
- */
-async function runTypedChange(store: AppStoreInternals, sessionRef: SessionRef, typed: string, change: () => Promise<string>): Promise<DesktopAppState> {
-  const key = sessionKey(sessionRef);
-  const drafts = store.sessionState.composerDraftsBySession;
-  const saveDraft = (text: string) => {
-    if (text) drafts.set(key, text);
-    else drafts.delete(key);
-    if (sameSession(store.selectedSessionRef(), sessionRef)) store.state = { ...store.state, composerDraft: text };
-  };
-  saveDraft("");
-  try {
-    const label = await changeByHand(store, key, change);
-    return finishComposerCommand(store, sessionRef, key, label, true);
-  } catch (error) {
-    if (!drafts.get(key)) saveDraft(typed);
-    return store.withError(error, sessionRef);
-  }
 }
 
 async function runComposerCommand(
   store: AppStoreInternals,
   sessionRef: SessionRef,
   commandText: string,
-): Promise<DesktopAppState | undefined> {
+): Promise<DesktopAppState> {
   const parsed = parseComposerCommand(commandText);
   if (!parsed) {
-    const message = incompleteComposerCommandMessage(commandText);
-    if (message) {
-      return store.withError(message);
-    }
-    return undefined;
+    throw new Error(incompleteComposerCommandMessage(commandText));
   }
 
   const key = sessionKey(sessionRef);
 
   if (parsed.type === "model") {
-    return runTypedChange(store, sessionRef, commandText, async () => {
-      const switched = await store.driver.setSessionModel(sessionRef, { provider: parsed.provider, modelId: parsed.modelId });
-      store.sessionState.failedRunBySession.delete(key);
-      const config = takeUpConfig(store, sessionRef, switched);
-      return `Model set to ${config.provider}:${config.modelId}`;
-    });
+    const { label } = await changeByHand(store, key, () => switchModel(store, sessionRef, parsed.provider, parsed.modelId, undefined));
+    return finishComposerCommand(store, sessionRef, key, label);
   }
 
   if (parsed.type === "thinking") {
-    return runTypedChange(store, sessionRef, commandText, async () => {
-      const config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, parsed.thinkingLevel));
-      return `Thinking set to ${config.thinkingLevel}`;
-    });
+    const config = await changeByHand(store, key, async () =>
+      takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, parsed.thinkingLevel)),
+    );
+    return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`);
   }
 
   if (parsed.type === "status") {
@@ -797,17 +849,27 @@ async function runComposerCommand(
   if (parsed.type === "compact") {
     // Resolves at acceptance; progress and outcome arrive as compactionStarted/compactionEnded events.
     await store.driver.compactSession(sessionRef, parsed.customInstructions);
+    // pi may still say no, and then he gets it back.
+    store.sessionState.typedCompactions.set(key, commandText);
     return finishComposerCommand(store, sessionRef, key);
   }
 
   if (parsed.type === "reload") {
-    store.clearExtensionUiForSession(sessionRef);
-    await store.driver.reloadSession(sessionRef);
+    // A busy pi goes on as it is, and its open question with it.
+    if (store.sessionFromState(sessionRef)?.status !== "running" && !store.sessionState.extensionUiBySession.get(key)?.pendingDialogs.length) {
+      store.clearExtensionUiForSession(sessionRef);
+    }
+    const isReloaded = await store.driver.reloadSession(sessionRef);
     await store.refreshSessionCommandsFor(sessionRef);
-    return finishComposerCommand(store, sessionRef, key, "Reloaded session resources");
+    return finishComposerCommand(
+      store,
+      sessionRef,
+      key,
+      isReloaded ? "Reloaded session resources" : "pi is busy in this thread. It reloads with your next message.",
+    );
   }
 
-  return store.withError(`Unsupported slash command: ${commandText}`);
+  throw new Error(`Unsupported slash command: ${commandText}`);
 }
 
 function appendLocalActivity(store: AppStoreInternals, sessionRef: SessionRef, label: string): void {
@@ -823,11 +885,7 @@ function finishComposerCommand(
   sessionRef: SessionRef,
   key: string,
   label?: string,
-  keepDraft = false,
 ): DesktopAppState {
-  // The command text is used up, but a command sends no attachments: they stay, on screen and in the
-  // saved file, for the next message (persistence.spec.ts expects them back after /status and a restart).
-  if (!keepDraft) store.sessionState.composerDraftsBySession.delete(key);
   if (label) {
     appendLocalActivity(store, sessionRef, label);
   }
@@ -851,15 +909,7 @@ function finishComposerCommand(
           }
         : workspace,
     ),
-    ...(keepDraft
-      ? {}
-      : {
-          composerDraft: "",
-          composerDraftSyncSource: "command" as const,
-          composerDraftSyncNonce: store.state.composerDraftSyncNonce + 1,
-        }),
     failedRunBySession: store.failedRunsShown(),
-    lastError: undefined,
     revision: store.state.revision + 1,
   };
   store.schedulePersistUiState();

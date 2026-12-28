@@ -5,7 +5,7 @@ import { sessionKey } from "@alamelu-pi/session-driver";
 import type { WorktreeCatalogEntry } from "@alamelu-pi/catalogs";
 import type { WorkspaceRef } from "@alamelu-pi/session-driver";
 import type { CreateWorktreeInput, DesktopAppState, RemoveWorktreeInput, StartThreadInput } from "../src/desktop-state";
-import { sendMessageToSession } from "./app-store-composer";
+import { returnMessagesToBox, sendMessageToSession } from "./app-store-composer";
 import type { CreateWorktreeOptions } from "./worktree-manager";
 import type { AppStoreInternals } from "./app-store-internals";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "./thread-title-constants";
@@ -81,6 +81,7 @@ export async function removeWorktree(store: AppStoreInternals, input: RemoveWork
 
 export async function startThread(store: AppStoreInternals, input: StartThreadInput): Promise<DesktopAppState> {
   await store.initialize();
+  const clicks = store.clicksSoFar();
   if (input.environment === "worktree" && store.driver.supportsWorktrees === false) {
     return store.withError("Worktree threads are not supported by the RPC desktop prototype.");
   }
@@ -89,7 +90,7 @@ export async function startThread(store: AppStoreInternals, input: StartThreadIn
     return store.withError(`Unknown workspace: ${input.rootWorkspaceId}`);
   }
 
-  return store.withErrorHandling(async () => {
+  return store.withErrorHandling(() => store.whileStarting(rootWorkspace.workspaceId, async () => {
     let targetWorkspace = rootWorkspace;
     if (input.environment === "worktree") {
       const worktreeOptions = buildWorktreeOptions(store, rootWorkspace, undefined, undefined, input.prompt);
@@ -127,15 +128,10 @@ export async function startThread(store: AppStoreInternals, input: StartThreadIn
     // Set selection eagerly so that any subscription replay events
     // (fired by ensureSessionReady inside refreshState) read the new
     // session ID instead of the stale one.
-    store.state = {
-      ...store.state,
-      selectedWorkspaceId: session.ref.workspaceId,
-      selectedSessionId: session.ref.sessionId,
-    };
     const state = await store.refreshState({
       selectedWorkspaceId: session.ref.workspaceId,
       selectedSessionId: session.ref.sessionId,
-      composerDraft: "",
+      clicks: store.showNewSession(session.ref, clicks),
       clearLastError: true,
       refreshWorktrees: input.environment === "worktree",
       activeView: "threads",
@@ -144,10 +140,14 @@ export async function startThread(store: AppStoreInternals, input: StartThreadIn
     // Fire message in background — assistantDelta events flow through
     // handleSessionEvent → emit() and update React while on the thread view
     if (prompt || attachments.length > 0) {
-      void sendMessageToSession(store, session.ref, prompt, attachments, {
-        rollbackOptimisticMessageOnError: false,
-      }).catch((error) => {
-        void store.withError(error);
+      const send = async () => {
+        // Its answer must arrive also when he has gone to another thread meanwhile.
+        await store.ensureSessionSubscription(session.ref);
+        await sendMessageToSession(store, session.ref, prompt, attachments);
+      };
+      void store.whileStarting(session.ref.workspaceId, send).catch(async (error) => {
+        await returnMessagesToBox(store, session.ref, [{ text: prompt, attachments }]);
+        await store.withError(error, session.ref);
       });
     }
     if (prompt) {
@@ -163,7 +163,7 @@ export async function startThread(store: AppStoreInternals, input: StartThreadIn
     }
 
     return state;
-  });
+  }));
 }
 
 export async function syncAndListWorktrees(

@@ -1,7 +1,7 @@
 import { basename, join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { createNamedThread, emitTestSessionEvent, getDesktopState, launchDesktop, makeUserDataDir, makeWorkspace, waitForWorkspaceByPath } from "../helpers/electron-app";
+import { createNamedThread, emitTestSessionEvent, getDesktopState, launchDesktop, makeUserDataDir, makeWorkspace, seedTranscriptMessages, waitForWorkspaceByPath } from "../helpers/electron-app";
 
 async function expandRepo(page: Page, name: string) {
   const group = page.locator(".workspace-group").filter({ has: page.locator(".workspace-row__name", { hasText: name }) });
@@ -98,7 +98,7 @@ test("approved display: aligned controls, direct drafts, four-row limits and Oth
   } finally { await harness.close(); }
 });
 
-test("reading an older cold-opened session preserves recency; an explicit update promotes it", async () => {
+test("reading or renaming an older cold-opened session preserves recency; a new answer promotes it", async () => {
   test.setTimeout(90_000);
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("read-not-update");
@@ -144,12 +144,13 @@ test("reading an older cold-opened session preserves recency; an explicit update
     await page.locator(".search-panel-result", { hasText: "Older conversation" }).click();
     await expect(page.locator(".topbar__session")).toHaveText("Older conversation");
     await expect(group.locator(".session-row__title").first()).toHaveText("Newer conversation");
-    // Rename is a real session update, exercised without a live provider request.
     await group.locator(".session-row__select", { hasText: "Older conversation" }).click({ button: "right" });
     await group.getByRole("textbox", { name: "Rename Older conversation", exact: true }).fill("Updated conversation");
     await group.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(group.locator(".session-row__title").first()).toHaveText("Updated conversation");
+    await expect(group.locator(".session-row__title")).toHaveText(["Newer conversation", "Updated conversation"]);
     const updated = (await getDesktopState(page)).workspaces.find((w) => w.id === workspace.id)!.sessions.find((s) => s.title === "Updated conversation")!;
-    expect(updated.updatedAt > before.find((s) => s.title === "Older conversation")!.updatedAt).toBe(true);
+    expect(updated.updatedAt).toBe(before.find((s) => s.title === "Older conversation")!.updatedAt);
+    await seedTranscriptMessages(secondRun, page, { count: 1 });
+    await expect(group.locator(".session-row__title")).toHaveText(["Updated conversation", "Newer conversation"]);
   } finally { await secondRun.close(); }
 });

@@ -30,7 +30,7 @@ interface SettingsViewProps {
   readonly onSetThinkingLevel: (thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) => void;
   readonly onToggleSkillCommands: (enabled: boolean) => void;
   readonly onToggleAutoCompaction: (enabled: boolean) => void;
-  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
+  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => Promise<unknown>;
   readonly testingProviderIds: ReadonlySet<string>;
   readonly providerActions: ProviderActions;
   readonly onSetNotificationPreferences: (preferences: Partial<NotificationPreferences>) => void;
@@ -128,6 +128,7 @@ export function SettingsView({
 
           {section === "models" ? (
             <SettingsModelsSection
+              key={`${modelSettingsScopeMode} ${workspace?.id}`}
               runtime={runtime}
               presets={modelPresets}
               onSetPresets={onSetModelPresets}

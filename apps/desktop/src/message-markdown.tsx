@@ -51,7 +51,16 @@ const MARKDOWN_COMPONENTS = {
     return <CodeBlock className={className} code={code} {...(language ? { language } : {})} />;
   },
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} rel="noreferrer" target="_blank">
+    <a
+      href={href}
+      rel="noreferrer"
+      target="_blank"
+      onClick={(event) => {
+        // The app's window opens no pages itself.
+        event.preventDefault();
+        if (href && /^https?:/i.test(href)) void window.piApp?.openExternal(href);
+      }}
+    >
       {children}
     </a>
   ),

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   CreateSessionOptions,
+  HostUiRequest,
   HostUiResponse,
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
@@ -25,10 +26,11 @@ import type {
   Unsubscribe,
   WorkspaceRef,
 } from "@alamelu-pi/session-driver";
+import { isExtensionUiDialogRequest } from "@alamelu-pi/session-driver";
 import type { RuntimeCommandRecord } from "@alamelu-pi/session-driver/runtime-types";
 import { mapRpcEventToSessionDriverEvents } from "./event-mapper.js";
 import type { RpcClient, RpcEvent, RpcResponse } from "./rpc-client.js";
-import { NO_RPC_DEADLINE, spawnPiRpcClient } from "./rpc-client.js";
+import { isWslPiExecutable, NO_RPC_DEADLINE, spawnPiRpcClient, translateWindowsPathForWsl } from "./rpc-client.js";
 import { canonicalizePath, pathContains, validateLabPaths, type LabPathInput, type ValidatedLabPaths } from "./path-guards.js";
 import { addsUp, usageFromStats, usageRows } from "./session-usage.js";
 
@@ -54,10 +56,16 @@ export interface PiRpcDriverOptions extends LabPathInput {
   readonly onStderr?: (line: string) => void;
 }
 
-/** A message the user sent during work; `handedToPi` once Pi's own queue holds it. */
+/** A message the user sent during work, and where it is: held here, written to Pi without an answer yet, or in Pi's own queue. */
 interface QueuedEntry {
   readonly message: SessionQueuedMessage;
-  handedToPi: boolean;
+  at: "here" | "written" | "pi";
+}
+
+/** A prompt he sent that isn't written to Pi yet. */
+interface PendingStart {
+  readonly runId: string;
+  readonly input: SessionMessageInput;
 }
 
 interface SessionRecord {
@@ -68,8 +76,16 @@ interface SessionRecord {
   clientGeneration: number;
   snapshot: SessionSnapshot;
   transcriptText: string;
-  /** Accepted queue entries in order: held locally (manual compaction) or handed to Pi. */
+  /** Set from the call to the written prompt, for Pi may have to be started anew in between. The thread counts as running meanwhile. */
+  pendingStart?: PendingStart;
+  /** Whether Pi began a turn for the current run. A command that needs no model never does. */
+  turnBegan?: boolean;
+  /** Questions Pi waits for, with the timer of those that have a time limit. */
+  readonly questions: Map<string, NodeJS.Timeout | undefined>;
+  /** Accepted queue entries in order: held locally (a start, a manual compaction, a Stop under way) or handed to Pi. */
   queue: QueuedEntry[];
+  /** The end of a run that came while Pi still owed an answer about a waiting message: the thread is busy until then. */
+  heldEnd?: () => void;
   /** Last per-mode queue sizes reported by Pi's queue_update; decreases mean consumption. */
   piQueueCounts: Record<SessionMessageDeliveryMode, number>;
   /** Set from manual /compact acceptance until its terminal event, so failures before compaction_start still end it. */
@@ -80,7 +96,6 @@ interface SessionRecord {
    * itself); cleared once that wait completes.
    */
   releaseManualWait?: () => void;
-  drainScheduled?: boolean;
   childNeedsRotation?: boolean;
   restartingClient?: Promise<void>;
   idleOperationTail?: Promise<void>;
@@ -88,6 +103,16 @@ interface SessionRecord {
   cancellingRunId?: string;
   pendingAssistantError?: string;
   suppressRunEvents?: boolean;
+}
+
+/** Pi itself is at work. A prompt that waits for its start is not at Pi yet. */
+function piIsWorking(record: SessionRecord): boolean {
+  return Boolean(record.snapshot.runningRunId || record.snapshot.compacting || record.manualOperation);
+}
+
+/** Pi has yet to say what became of a waiting message: queued, dealt with by an extension, or refused. */
+function awaitsAnswer(record: SessionRecord): boolean {
+  return record.queue.some((entry) => entry.at === "written");
 }
 
 function emptyQueueCounts(): Record<SessionMessageDeliveryMode, number> {
@@ -148,6 +173,7 @@ export class PiRpcDriver implements SessionDriver {
         transcriptText: "",
         queue: [],
         piQueueCounts: emptyQueueCounts(),
+        questions: new Map(),
         clientGeneration: 0,
         unsubscribeClient: () => undefined,
       };
@@ -203,6 +229,7 @@ export class PiRpcDriver implements SessionDriver {
         transcriptText: "",
         queue: [],
         piQueueCounts: emptyQueueCounts(),
+        questions: new Map(),
         clientGeneration: 0,
         unsubscribeClient: () => undefined,
       };
@@ -228,21 +255,47 @@ export class PiRpcDriver implements SessionDriver {
     const record = this.requireSession(sessionRef);
     assertModelAvailable(record);
     if (input.deliverAs) {
-      const message = queuedMessageFromInput(input, input.deliverAs, this.now());
-      if (record.snapshot.runningRunId) {
-        return this.handOffToPi(record, message);
-      }
-      if (record.snapshot.status === "running") {
-        // Accepted manual work (a /compact) is in progress. Pi's follow_up queue would park the
-        // message forever after a manual compaction, so hold it here and start it afterwards.
-        record.queue.push({ message, handedToPi: false });
-        this.publishQueue(record);
-        this.scheduleDrain(record);
-        return;
-      }
-      throw new Error("RPC steering and follow-up messages require a running session");
+      if (record.snapshot.status !== "running") throw new Error("RPC steering and follow-up messages require a running session");
+      record.queue.push({ message: queuedMessageFromInput(input, input.deliverAs, this.now()), at: "here" });
+      this.publishQueue(record);
+      this.handWaitingToPi(record);
+      return;
     }
-    return this.enqueueIdleOperation(record, () => this.startPrompt(sessionRef, input));
+    if (record.pendingStart || record.snapshot.runningRunId) {
+      throw new Error("RPC session is already running; re-entrant prompts are not supported by the prototype");
+    }
+    const start = this.reserveStart(record, input);
+    const failure = await this.runStart(record, start);
+    if (!failure) return;
+    this.endStart(record, start);
+    throw failure;
+  }
+
+  /** The thread is busy from here on, before Pi has anything. */
+  private reserveStart(record: SessionRecord, input: SessionMessageInput): PendingStart {
+    const start: PendingStart = { runId: randomUUID(), input };
+    record.pendingStart = start;
+    record.snapshot = { ...record.snapshot, status: "running", updatedAt: this.now() };
+    this.emitSnapshot(record);
+    return start;
+  }
+
+  /** Resolves once the prompt is written, with the reason if it could not be. A start stopped or closed meanwhile was dealt with there. */
+  private async runStart(record: SessionRecord, start: PendingStart): Promise<Error | undefined> {
+    try {
+      await this.enqueueIdleOperation(record, () => this.startPrompt(record, start));
+    } catch (error) {
+      if (record.pendingStart === start) return error instanceof Error ? error : new Error(String(error));
+    }
+    return undefined;
+  }
+
+  /** Takes a reservation back: what waited behind it goes back to him, and the thread is free. */
+  private endStart(record: SessionRecord, start: PendingStart, options: { returnStart?: boolean } = {}): void {
+    delete record.pendingStart;
+    this.giveBack(record, options.returnStart ? start.input : undefined);
+    record.snapshot = { ...record.snapshot, status: "idle", updatedAt: this.now() };
+    this.emitSnapshot(record, start.runId);
   }
 
   /**
@@ -250,84 +303,126 @@ export class PiRpcDriver implements SessionDriver {
    * Pi acknowledges only after preflight, which may wait behind automatic compaction, so
    * that acknowledgement has no deadline and its failure surfaces as a runFailed event.
    */
-  private async startPrompt(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
-    let record = this.requireSession(sessionRef);
-    if (record.snapshot.status === "running" || record.snapshot.runningRunId) {
-      throw new Error("RPC session is already running; re-entrant prompts are not supported by the prototype");
-    }
+  private async startPrompt(record: SessionRecord, start: PendingStart): Promise<void> {
+    if (record.pendingStart !== start) return;
     await this.rotateChildBeforePrompt(record);
-    record = this.requireSession(sessionRef);
+    // Stop may have come while Pi was started anew.
+    if (record.pendingStart !== start) return;
     assertModelAvailable(record);
-    if (record.snapshot.status === "running" || record.snapshot.runningRunId) {
+    if (record.snapshot.runningRunId) {
       throw new Error("RPC session became active while preparing a prompt");
     }
-    const runId = randomUUID();
-    // Stale-run suppression stays until Pi's agent_start for this run: a late agent_settled of a
-    // failed run must not complete this one. Compaction and queue events bypass that gate.
+    const { runId, input } = start;
+    const message = this.textForPi(input);
+    delete record.pendingStart;
+    record.turnBegan = false;
+    // Only an agent_settled after Pi's agent_start ends this run: a late one of a failed run must not complete it.
     record.snapshot = { ...record.snapshot, status: "running", runningRunId: runId, updatedAt: this.now() };
     record.transcriptText += `${record.transcriptText ? "\n" : ""}User: ${input.text}\nAssistant: `;
-    this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), runId, snapshot: record.snapshot });
+    this.emitSnapshot(record);
 
     record.client
-      .sendCommand({ type: "prompt", message: input.text, images: imageAttachments(input) }, `prompt-${runId}`, NO_RPC_DEADLINE)
+      .sendCommand({ type: "prompt", message, images: imageAttachments(input) }, `prompt-${runId}`, NO_RPC_DEADLINE)
       .then(
         (response) => {
           if (!response.success) this.failAcceptedRun(record, runId, response.error ?? "RPC prompt failed", input);
+          else if ((response.data as { disposition?: unknown } | undefined)?.disposition === "handled") void this.endHandledRun(record, runId);
         },
         (error) => this.failAcceptedRun(record, runId, error instanceof Error ? error.message : String(error)),
       );
+    this.handWaitingToPi(record);
+  }
+
+  /** Pi takes text and pictures only, so a file goes as its path, which it can open itself. */
+  private textForPi(input: { readonly text: string; readonly attachments?: readonly SessionAttachment[] }): string {
+    const files = (input.attachments ?? []).flatMap((attachment) => (attachment.kind === "file" ? [attachment.fsPath] : []));
+    if (files.length === 0) return input.text;
+    const { piBin } = this.options;
+    const lines = files.map((file) => `Attached file: ${isWslPiExecutable(piBin) ? translateWindowsPathForWsl(piBin, file) : file}`);
+    return [...(input.text ? [input.text, ""] : []), ...lines].join("\n");
+  }
+
+  /**
+   * An extension dealt with the prompt, and Pi sends no end for that. If it started a turn of its own, that turn's end is
+   * the end; Pi says so in its state, even when the turn begins only after this answer.
+   */
+  private async endHandledRun(record: SessionRecord, runId: string): Promise<void> {
+    const state = await record.client.sendCommand({ type: "get_state" }, `handled-state-${randomUUID()}`).catch(() => undefined);
+    const streaming = (state?.data as { isStreaming?: unknown } | undefined)?.isStreaming === true;
+    if (record.snapshot.runningRunId !== runId || record.cancellingRunId === runId || record.turnBegan || streaming) return;
+    if (awaitsAnswer(record)) {
+      record.heldEnd = () => void this.endHandledRun(record, runId);
+      return;
+    }
+    this.closeQuestions(record);
+    const { runningRunId: _runningRunId, ...rest } = record.snapshot;
+    record.snapshot = { ...rest, status: "idle", updatedAt: this.now() };
+    this.emitSnapshot(record, runId);
+    this.startNextWaiting(record);
   }
 
   /** Fails a run only while it is still the active one; a run ended by events is left alone. `refused` is what pi said no to. */
   private failAcceptedRun(record: SessionRecord, runId: string, message: string, refused?: SessionMessageInput): void {
-    if (record.snapshot.runningRunId !== runId) return;
+    if (record.snapshot.runningRunId !== runId) {
+      // His Stop was quicker than Pi's no, which still says that Pi never took the message.
+      if (refused) this.emitReturned(record, [queuedMessageFromInput(refused, "followUp", this.now())]);
+      return;
+    }
     // Pi's no arriving in the middle of his own Stop is that stop, not a failure.
-    if (record.cancellingRunId === runId) return this.endRun(record, runId, { cancelled: true });
+    if (record.cancellingRunId === runId) return this.endRun(record, runId, { cancelled: true, ...(refused ? { refused } : {}) });
     this.endRun(record, runId, { message, ...(refused ? { refused } : {}) });
   }
 
-  /** Registers the entry before Pi's insertion event can arrive, then hands it to Pi's queue. */
-  private async handOffToPi(record: SessionRecord, message: SessionQueuedMessage): Promise<void> {
-    const entry: QueuedEntry = { message, handedToPi: true };
-    record.queue.push(entry);
-    this.publishQueue(record);
-    const commandType = message.mode === "steer" ? "steer" : "follow_up";
-    let failure: string | undefined;
-    try {
-      const response = await record.client.sendCommand(
-        { type: commandType, message: message.text, images: imageAttachments(message) },
-        `${commandType}-${message.id}`,
-      );
-      if (!response.success) failure = response.error ?? `RPC ${commandType} failed`;
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-    if (failure !== undefined) {
-      this.dropQueueEntry(record, entry);
-      throw new Error(failure);
+  /**
+   * Hands what waits here to Pi's queue, of each kind the next one only after Pi's answer to the one before: Pi works on
+   * several commands at once, so nothing else tells which got into its queue first.
+   */
+  private handWaitingToPi(record: SessionRecord): void {
+    const { runningRunId } = record.snapshot;
+    // Held while Pi is started or compacts by hand (its follow_up queue would park the message forever), and while a Stop takes effect.
+    if (!runningRunId || record.cancellingRunId === runningRunId || record.heldEnd) return;
+    const taken = new Set<SessionMessageDeliveryMode>();
+    for (const entry of [...record.queue]) {
+      const { mode } = entry.message;
+      if (entry.at === "pi" || taken.has(mode)) continue;
+      taken.add(mode);
+      if (entry.at === "here") void this.handToPi(record, entry);
     }
   }
 
-  /** Drain hand-off: written without awaiting so several entries keep their stdin order. */
-  private writeQueueCommand(record: SessionRecord, entry: QueuedEntry): void {
-    const commandType = entry.message.mode === "steer" ? "steer" : "follow_up";
-    void record.client
-      .sendCommand(
-        { type: commandType, message: entry.message.text, images: imageAttachments(entry.message) },
-        `${commandType}-${entry.message.id}`,
-      )
-      .then(
-        (response) => {
-          if (!response.success) this.rejectHandOff(record, entry, response.error ?? `RPC ${commandType} failed`);
-        },
-        (error) => this.rejectHandOff(record, entry, error instanceof Error ? error.message : String(error)),
-      );
+  /** An extension may ask him something before Pi answers, so there is no deadline. */
+  private async handToPi(record: SessionRecord, entry: QueuedEntry): Promise<void> {
+    entry.at = "written";
+    const { message } = entry;
+    const commandType = message.mode === "steer" ? "steer" : "follow_up";
+    let refusal: string | undefined;
+    let disposition: unknown;
+    try {
+      const command = { type: commandType, message: this.textForPi(message), images: imageAttachments(message) };
+      const response = await record.client.sendCommand(command, `${commandType}-${message.id}`, NO_RPC_DEADLINE);
+      if (!response.success) refusal = response.error ?? `RPC ${commandType} failed`;
+      disposition = (response.data as { disposition?: unknown } | undefined)?.disposition;
+    } catch (error) {
+      refusal = error instanceof Error ? error.message : String(error);
+    }
+    // Otherwise it was taken up by Pi or given back meanwhile, and has its place already.
+    if (record.queue.includes(entry)) {
+      if (refusal !== undefined) this.rejectHandOff(record, entry, refusal);
+      else if (disposition === "handled") this.takeOut(record, [entry]);
+      else entry.at = "pi";
+    }
+    const { heldEnd } = record;
+    if (heldEnd && !awaitsAnswer(record)) {
+      delete record.heldEnd;
+      heldEnd();
+      return;
+    }
+    this.handWaitingToPi(record);
   }
 
   private rejectHandOff(record: SessionRecord, entry: QueuedEntry, message: string): void {
-    // Already cleared by a terminal outcome: that failure was reported once.
-    if (!record.queue.includes(entry)) return;
-    this.dropQueueEntry(record, entry);
+    this.emitReturned(record, [entry.message]);
+    this.takeOut(record, [entry]);
     this.emit(record.ref, {
       type: "hostUiRequest",
       sessionRef: record.ref,
@@ -337,11 +432,25 @@ export class PiRpcDriver implements SessionDriver {
     });
   }
 
-  private dropQueueEntry(record: SessionRecord, entry: QueuedEntry): void {
-    const index = record.queue.indexOf(entry);
-    if (index < 0) return;
-    record.queue.splice(index, 1);
+  /** These wait no longer. */
+  private takeOut(record: SessionRecord, entries: readonly QueuedEntry[]): void {
+    record.queue = record.queue.filter((entry) => !entries.includes(entry));
     this.publishQueue(record);
+  }
+
+  private emitReturned(record: SessionRecord, messages: readonly SessionQueuedMessage[]): void {
+    if (messages.length > 0) this.emit(record.ref, { type: "messagesReturned", sessionRef: record.ref, timestamp: this.now(), messages });
+  }
+
+  /** Everything Pi hasn't taken goes back to him, once: nothing stays here that could still be sent. The caller publishes the snapshot. */
+  private giveBack(record: SessionRecord, first?: SessionMessageInput): void {
+    const messages = record.queue.map((entry) => entry.message);
+    if (first) messages.unshift(queuedMessageFromInput(first, "followUp", this.now()));
+    record.queue = [];
+    record.piQueueCounts = emptyQueueCounts();
+    const { queuedMessages: _queuedMessages, ...rest } = record.snapshot;
+    record.snapshot = rest;
+    this.emitReturned(record, messages);
   }
 
   private publishQueue(record: SessionRecord): void {
@@ -353,55 +462,34 @@ export class PiRpcDriver implements SessionDriver {
     this.emitSnapshot(record);
   }
 
-  private emitSnapshot(record: SessionRecord): void {
+  /** The run a reserved start will have is named by the event alone; `runId` also names a run that ends without a finished reply. */
+  private emitSnapshot(record: SessionRecord, runId = record.snapshot.runningRunId ?? record.pendingStart?.runId): void {
     this.emit(record.ref, {
       type: "sessionUpdated",
       sessionRef: record.ref,
       timestamp: this.now(),
-      ...(record.snapshot.runningRunId ? { runId: record.snapshot.runningRunId } : {}),
+      ...(runId ? { runId } : {}),
       snapshot: record.snapshot,
     });
   }
 
-  /** One drain per wait: runs behind the current idle operation (the manual compaction). */
-  private scheduleDrain(record: SessionRecord): void {
-    if (record.drainScheduled) return;
-    record.drainScheduled = true;
-    void this.enqueueIdleOperation(record, async () => {
-      record.drainScheduled = false;
-      await this.drainHeldMessages(record);
-    }).catch(() => undefined);
-  }
-
-  /**
-   * Starts the first held message as a normal prompt and hands the rest to Pi's queue in
-   * order. Held entries are left alone while compaction is still running (compaction_end
-   * schedules the next drain) or when a terminal outcome already cleared them.
-   */
-  private async drainHeldMessages(record: SessionRecord): Promise<void> {
-    if (record.closed || this.sessions.get(this.key(record.ref)) !== record) return;
-    if (record.snapshot.runningRunId || record.snapshot.compacting || record.manualOperation) return;
-    const held = record.queue.filter((entry) => !entry.handedToPi);
-    if (held.length === 0) return;
-    const [first, ...rest] = held as [QueuedEntry, ...QueuedEntry[]];
-    this.dropQueueEntry(record, first);
-    this.emit(record.ref, { type: "queuedMessageStarted", sessionRef: record.ref, timestamp: this.now(), message: first.message });
-    try {
-      await this.startPrompt(record.ref, {
-        id: first.message.id,
-        text: first.message.text,
-        ...(first.message.attachments ? { attachments: first.message.attachments } : {}),
-      });
-    } catch (error) {
-      // The prompt never reached Pi (guard or child replacement failure): one terminal failure.
-      this.failRun(record, randomUUID(), error instanceof Error ? error.message : String(error));
-      return;
-    }
-    for (const entry of rest) {
-      entry.handedToPi = true;
-      this.writeQueueCommand(record, entry);
-    }
+  /** What still waits once Pi is at rest: the first goes out as the next prompt, the others follow it into Pi's queue. */
+  private startNextWaiting(record: SessionRecord): void {
+    if (record.closed || record.pendingStart || piIsWorking(record)) return;
+    // What this Pi has parked is sent again, so its copies must end with it.
+    if (record.queue.some((entry) => entry.at === "pi")) record.childNeedsRotation = true;
+    for (const entry of record.queue) entry.at = "here";
+    const first = record.queue.shift();
+    if (!first) return;
+    const { message } = first;
+    const start = this.reserveStart(record, { id: message.id, text: message.text, ...(message.attachments ? { attachments: message.attachments } : {}) });
     this.publishQueue(record);
+    this.emit(record.ref, { type: "queuedMessageStarted", sessionRef: record.ref, timestamp: this.now(), runId: start.runId, message });
+    void this.runStart(record, start).then((failure) => {
+      if (!failure) return;
+      this.endStart(record, start, { returnStart: true });
+      this.emit(record.ref, { type: "runFailed", sessionRef: record.ref, timestamp: this.now(), runId: start.runId, error: { message: failure.message } });
+    });
   }
 
   replaceQueuedMessages(_sessionRef: SessionRef, _messages: readonly SessionQueuedMessage[]): Promise<void> {
@@ -410,17 +498,31 @@ export class PiRpcDriver implements SessionDriver {
 
   async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
     let record = this.requireSession(sessionRef);
-    record = await this.waitForClientRestart(record);
+    const { pendingStart } = record;
+    if (pendingStart && !piIsWorking(record)) {
+      // Nothing ran yet, so no run is reported as stopped.
+      this.endStart(record, pendingStart, { returnStart: true });
+      return;
+    }
+    // Before any wait, so that nothing he sends from now on still goes to Pi.
     const runId = record.snapshot.runningRunId;
     if (runId) record.cancellingRunId = runId;
+    else if (record.queue.length > 0) {
+      this.giveBack(record);
+      this.emitSnapshot(record);
+    }
+    record = await this.waitForClientRestart(record);
+    const { client } = record;
     try {
-      const response = await record.client.sendCommand({ type: "abort" }, `abort-${randomUUID()}`);
+      const response = await client.sendCommand({ type: "abort" }, `abort-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC abort failed");
-      if (runId) this.endRun(record, runId, { cancelled: true });
+      if (runId && record.snapshot.runningRunId === runId) this.endRun(record, runId, { cancelled: true });
     } catch (error) {
+      // The run has ended by itself, and he may have sent the next message already.
+      if (runId && record.snapshot.runningRunId !== runId) return;
       const message = error instanceof Error ? error.message : String(error);
       if (runId) this.failRun(record, runId, message);
-      void this.closeClient(record.client);
+      void this.closeClient(client);
       throw error;
     }
   }
@@ -462,13 +564,13 @@ export class PiRpcDriver implements SessionDriver {
     const applyName = async (current: SessionRecord) => {
       const response = await current.client.sendCommand({ type: "set_session_name", name: title }, `set-name-${randomUUID()}`);
       if (!response.success) throw new Error(response.error ?? "RPC set_session_name failed");
-      current.snapshot = { ...current.snapshot, title, updatedAt: this.now() };
+      current.snapshot = { ...current.snapshot, title };
       this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), snapshot: current.snapshot });
     };
     // pi applies set_session_name at any time, also during a run (dist/modes/rpc/rpc-mode.js). Waiting for an
     // idle child made a rename during the first run fail ("must wait for it to finish"), losing the auto-title.
-    if (record.snapshot.runningRunId || record.snapshot.status === "running") {
-      return applyName(record);
+    if (record.snapshot.status === "running") {
+      return applyName(await this.waitForClientRestart(record));
     }
     return this.enqueueIdleOperation(record, async () => applyName(await this.prepareIdleClientForMutation(record)));
   }
@@ -526,14 +628,23 @@ export class PiRpcDriver implements SessionDriver {
     });
   }
 
-  async reloadSession(sessionRef: SessionRef): Promise<void> {
+  async reloadSession(sessionRef: SessionRef): Promise<boolean> {
     const record = this.requireSession(sessionRef);
+    const isLeftAlone = () => {
+      // Pi reads prompts, skills and extensions when it starts.
+      record.childNeedsRotation = true;
+      return piIsWorking(record) || record.questions.size > 0;
+    };
+    // Before the queue too, where it would wait for the end of a compaction.
+    if (isLeftAlone()) return false;
     return this.enqueueIdleOperation(record, async () => {
+      if (isLeftAlone()) return false;
       const current = await this.prepareIdleClientForMutation(record);
       const state = await current.client.sendCommand({ type: "get_state" }, `reload-${randomUUID()}`);
       if (!state.success) throw new Error(state.error ?? "RPC get_state failed");
-      current.snapshot = { ...current.snapshot, updatedAt: this.now(), title: sessionNameFromState(state.data) ?? current.snapshot.title };
+      current.snapshot = { ...current.snapshot, title: sessionNameFromState(state.data) ?? current.snapshot.title };
       this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), snapshot: current.snapshot });
+      return true;
     });
   }
 
@@ -586,6 +697,8 @@ export class PiRpcDriver implements SessionDriver {
     record = await this.waitForClientRestart(record);
     const rpcResponse = await record.client.sendCommand({ type: "extension_ui_response", id: response.requestId, ...response }, response.requestId);
     if (!rpcResponse.success) throw new Error(rpcResponse.error ?? "RPC extension_ui_response failed");
+    clearTimeout(record.questions.get(response.requestId));
+    record.questions.delete(response.requestId);
   }
 
   subscribe(sessionRef: SessionRef, listener: SessionEventListener): Unsubscribe {
@@ -608,6 +721,10 @@ export class PiRpcDriver implements SessionDriver {
     record.unsubscribeClient();
     const closed = this.closeClient(record.client);
     this.sessions.delete(key);
+    this.closeQuestions(record);
+    const { pendingStart } = record;
+    delete record.pendingStart;
+    this.giveBack(record, pendingStart?.input);
     this.emit(sessionRef, { type: "sessionClosed", sessionRef, timestamp: this.now(), reason: "manual" });
     await closed;
   }
@@ -668,8 +785,13 @@ export class PiRpcDriver implements SessionDriver {
     }
   }
 
+  /** What Pi's file has of the thread, without a Pi. */
+  getSavedTranscript(sessionRef: SessionRef): readonly SessionTranscriptItem[] {
+    return transcriptFromLocalSessionFile(this.paths.sessionDir, sessionRef.sessionId);
+  }
+
   async getTranscript(sessionRef: SessionRef): Promise<readonly SessionTranscriptItem[]> {
-    const localTranscript = transcriptFromLocalSessionFile(this.paths.sessionDir, sessionRef.sessionId);
+    const localTranscript = this.getSavedTranscript(sessionRef);
     if (localTranscript.length > 0) return localTranscript;
 
     let record = this.sessions.get(this.key(sessionRef));
@@ -695,9 +817,12 @@ export class PiRpcDriver implements SessionDriver {
     if (this.options.rpcClientFactory) {
       return this.options.rpcClientFactory({ workspace, paths: this.paths, ...(sessionId ? { sessionId } : {}) });
     }
+    const cwd = this.options.allowRealWorkspace ? workspace.path : this.paths.labWorkspace;
+    // Starting Pi there would only say "ENOENT" or "EPIPE".
+    if (folderIsGone(cwd)) throw new Error(`The folder ${cwd} isn't there. Put it back, or open the project from where it is now.`);
     return spawnPiRpcClient({
       piBin: this.options.piBin,
-      cwd: this.options.allowRealWorkspace ? workspace.path : this.paths.labWorkspace,
+      cwd,
       agentDir: this.paths.agentDir,
       sessionDir: this.paths.sessionDir,
       // An exact session reopen must restore its own saved model/thinking
@@ -737,11 +862,10 @@ export class PiRpcDriver implements SessionDriver {
   }
 
   private async prepareIdleClientForMutation(record: SessionRecord): Promise<SessionRecord> {
-    if (!record.snapshot.runningRunId && record.snapshot.status !== "running") {
-      await this.rotateChildBeforePrompt(record);
-    }
+    // A start reserved after this change waits behind it.
+    if (!piIsWorking(record)) await this.rotateChildBeforePrompt(record);
     const current = await this.waitForClientRestart(record);
-    if (current.snapshot.runningRunId || current.snapshot.status === "running") {
+    if (piIsWorking(current)) {
       throw new Error("RPC session is running; session configuration changes must wait for it to finish");
     }
     return current;
@@ -765,7 +889,7 @@ export class PiRpcDriver implements SessionDriver {
   }
 
   private async replaceIdleClient(record: SessionRecord): Promise<void> {
-    if (record.snapshot.status === "running" || record.snapshot.runningRunId) {
+    if (piIsWorking(record)) {
       throw new Error("Cannot replace an active Pi RPC child");
     }
 
@@ -795,9 +919,12 @@ export class PiRpcDriver implements SessionDriver {
       record.clientGeneration = replacementGeneration;
       record.piQueueCounts = emptyQueueCounts();
       delete record.childNeedsRotation;
+      // Late events can only come from the previous child; the new one may ask something before its first turn.
+      delete record.suppressRunEvents;
+      this.closeQuestions(record);
       const markChanged = record.snapshot.config?.modelUnavailable !== restoredConfig?.modelUnavailable;
       if (restoredConfig) {
-        record.snapshot = { ...record.snapshot, config: restoredConfig, updatedAt: this.now() };
+        record.snapshot = { ...record.snapshot, config: restoredConfig };
       }
       previousUnsubscribe();
       void this.closeClient(previousClient);
@@ -822,20 +949,23 @@ export class PiRpcDriver implements SessionDriver {
     // Marked by a log-out: stays marked, even if a key outside pi's logins could still run the same model.
     if (previous?.modelUnavailable) return previous;
     if (!restored) return previous;
-    if (!record.transcriptText && !this.sessionFile(record.ref.sessionId)) {
+    if (!this.sessionFile(record.ref.sessionId)) {
       return this.restoreUnsentChoice(replacement, previous, restored);
     }
     if (sameModel(previous, restored)) return { ...previous, ...restored };
     return this.checkedAgainstFile(record.ref.sessionId, { ...previous, ...restored }, restoredIsVirtual, previous?.thinkingLevel);
   }
 
-  /** pi keeps no file for a thread with nothing sent yet, so its model and thinking level are set again. */
+  /** pi keeps no file for a thread before its first reply, so the model and thinking level picked in it are set again. */
   private async restoreUnsentChoice(
     replacement: RpcClientLike,
     previous: SessionConfig | undefined,
     restored: SessionConfig,
   ): Promise<SessionConfig> {
     if (!previous?.provider || !previous.modelId) return { ...previous, ...restored };
+    const isBack = (config: SessionConfig | undefined) =>
+      sameModel(previous, config) && (!previous.thinkingLevel || previous.thinkingLevel === config?.thinkingLevel);
+    if (isBack(restored)) return previous;
     if (!sameModel(previous, restored)) {
       const response = await replacement.sendCommand(
         { type: "set_model", provider: previous.provider, modelId: previous.modelId },
@@ -843,13 +973,15 @@ export class PiRpcDriver implements SessionDriver {
       );
       if (!response.success) return { ...previous, modelUnavailable: true };
     }
-    if (previous.thinkingLevel && (previous.thinkingLevel !== restored.thinkingLevel || !sameModel(previous, restored))) {
+    if (previous.thinkingLevel) {
       await replacement.sendCommand(
         { type: "set_thinking_level", level: previous.thinkingLevel },
         `restore-thinking-${randomUUID()}`,
       );
     }
-    return previous;
+    // Only pi's state says what it has now; the message must not go to another model.
+    const state = await replacement.sendCommand({ type: "get_state" }, `restored-state-${randomUUID()}`);
+    return isBack(state.success ? sessionConfigFromState(state.data) : undefined) ? previous : { ...previous, modelUnavailable: true };
   }
 
   /** Compares the model pi reports with the one the thread's file records; if they differ, the thread's own is kept and marked. */
@@ -870,8 +1002,25 @@ export class PiRpcDriver implements SessionDriver {
   }
 
   private updateConfig(record: SessionRecord, config: SessionConfig): void {
-    record.snapshot = { ...record.snapshot, config, updatedAt: this.now() };
+    record.snapshot = { ...record.snapshot, config };
     this.emitSnapshot(record);
+  }
+
+  private trackQuestion(record: SessionRecord, request: HostUiRequest): void {
+    if (!isExtensionUiDialogRequest(request)) return;
+    const { requestId } = request;
+    const timeoutMs = "timeoutMs" in request ? request.timeoutMs : undefined;
+    record.questions.set(requestId, timeoutMs ? setTimeout(() => this.closeQuestions(record, requestId), timeoutMs) : undefined);
+  }
+
+  /** Nobody waits for the answer any more: one question, or all of a thread. */
+  private closeQuestions(record: SessionRecord, only?: string): void {
+    for (const [requestId, timer] of [...record.questions]) {
+      if (only && requestId !== only) continue;
+      clearTimeout(timer);
+      record.questions.delete(requestId);
+      this.emit(record.ref, { type: "hostUiRequestClosed", sessionRef: record.ref, timestamp: this.now(), requestId });
+    }
   }
 
   private closeClient(client: RpcClientLike): Promise<void> {
@@ -886,8 +1035,10 @@ export class PiRpcDriver implements SessionDriver {
     if (event.type === "agent_start") {
       if (record.suppressRunEvents && !record.snapshot.runningRunId) return;
       delete record.suppressRunEvents;
-      delete record.pendingAssistantError;
-      const runId = record.snapshot.runningRunId;
+      delete record.heldEnd;
+      record.turnBegan = true;
+      // Without a run: a command that is already done started this turn.
+      const runId = record.snapshot.runningRunId ?? (record.pendingStart ? undefined : randomUUID());
       if (!runId) return;
       record.snapshot = { ...record.snapshot, status: "running", runningRunId: runId, updatedAt: this.now() };
       this.emit(sessionRef, { type: "sessionUpdated", sessionRef, timestamp: this.now(), runId, snapshot: record.snapshot });
@@ -926,8 +1077,9 @@ export class PiRpcDriver implements SessionDriver {
     const activeRunId = record.snapshot.runningRunId;
     if (streamFailure) {
       // Accepted manual work counts as active: a dead child can never send its compaction_end.
-      if (!activeRunId && !record.manualOperation && isBenignInactiveStreamFailure(streamFailure)) {
+      if (!activeRunId && !record.manualOperation && (record.pendingStart || isBenignInactiveStreamFailure(streamFailure))) {
         record.childNeedsRotation = true;
+        this.closeQuestions(record);
         return;
       }
       this.failRun(record, activeRunId ?? randomUUID(), streamFailure);
@@ -939,15 +1091,26 @@ export class PiRpcDriver implements SessionDriver {
       record.pendingAssistantError = finalizedAssistantError;
       return;
     }
+    // The error counts unless Pi tries that answer again or gives a later one.
+    if ((event.type === "agent_end" && event.willRetry === true) || isAssistantMessageEnd(event)) delete record.pendingAssistantError;
+    if (event.type === "auto_retry_start") {
+      this.emit(sessionRef, { type: "assistantMessageCompleted", sessionRef, timestamp: this.now(), ...(activeRunId ? { runId: activeRunId } : {}), discarded: true });
+      return;
+    }
 
     if (event.type === "agent_settled") {
       // agent_end may be followed by retry, compaction retry or queued continuations; only
       // Pi's session-level agent_settled ends the run.
-      if (!activeRunId) return;
+      if (!activeRunId || !record.turnBegan) return;
       if (record.pendingAssistantError) {
         this.failRun(record, activeRunId, record.pendingAssistantError);
         return;
       }
+      if (awaitsAnswer(record)) {
+        record.heldEnd = () => this.handleRpcEvent(sessionRef, client, generation, event);
+        return;
+      }
+      this.closeQuestions(record);
       const { runningRunId: _runningRunId, ...snapshotWithoutRunId } = record.snapshot;
       record.snapshot = { ...snapshotWithoutRunId, status: "idle", updatedAt: this.now() };
       record.childNeedsRotation = true;
@@ -960,8 +1123,11 @@ export class PiRpcDriver implements SessionDriver {
     });
     for (const mapped of events) {
       if (mapped.type === "assistantDelta") record.transcriptText += mapped.text;
+      if (mapped.type === "hostUiRequest") this.trackQuestion(record, mapped.request);
       this.emit(sessionRef, mapped);
     }
+    // Pi only parks a follow-up that reaches it after the last turn.
+    if (event.type === "agent_settled") this.startNextWaiting(record);
   }
 
   private handleCompactionStart(record: SessionRecord, event: RpcEvent): void {
@@ -990,8 +1156,13 @@ export class PiRpcDriver implements SessionDriver {
     const tokensBefore = typeof result?.tokensBefore === "number" ? result.tokensBefore : undefined;
     const estimatedTokensAfter = typeof result?.estimatedTokensAfter === "number" ? result.estimatedTokensAfter : undefined;
     delete record.manualOperation;
+    if (outcome !== "completed" && !record.snapshot.runningRunId) {
+      const { pendingStart } = record;
+      delete record.pendingStart;
+      this.giveBack(record, pendingStart?.input);
+    }
     const { compacting: _compacting, ...rest } = record.snapshot;
-    record.snapshot = { ...rest, status: rest.runningRunId ? "running" : "idle", updatedAt: endedAt };
+    record.snapshot = { ...rest, status: rest.runningRunId || record.pendingStart ? "running" : "idle", updatedAt: endedAt };
     this.emit(record.ref, {
       type: "compactionEnded",
       sessionRef: record.ref,
@@ -1006,9 +1177,7 @@ export class PiRpcDriver implements SessionDriver {
       ...(estimatedTokensAfter !== undefined ? { estimatedTokensAfter } : {}),
     });
     this.emitSnapshot(record);
-    if (!record.snapshot.runningRunId && record.queue.some((entry) => !entry.handedToPi)) {
-      this.scheduleDrain(record);
-    }
+    this.startNextWaiting(record);
   }
 
   /** Consumption is a decrease in Pi's per-mode count; insertions (increases) remove nothing. */
@@ -1017,20 +1186,25 @@ export class PiRpcDriver implements SessionDriver {
       steer: Array.isArray(event.steering) ? event.steering.length : 0,
       followUp: Array.isArray(event.followUp) ? event.followUp.length : 0,
     };
-    const consumed: SessionQueuedMessage[] = [];
+    const consumed: QueuedEntry[] = [];
     for (const mode of ["steer", "followUp"] as const) {
-      let decrease = record.piQueueCounts[mode] - counts[mode];
+      const decrease = record.piQueueCounts[mode] - counts[mode];
       record.piQueueCounts[mode] = counts[mode];
-      while (decrease > 0) {
-        const index = record.queue.findIndex((entry) => entry.handedToPi && entry.message.mode === mode);
-        if (index < 0) break;
-        const [entry] = record.queue.splice(index, 1);
-        if (entry) consumed.push(entry.message);
-        decrease -= 1;
-      }
+      if (decrease > 0) consumed.push(...record.queue.filter((entry) => entry.at !== "here" && entry.message.mode === mode).slice(0, decrease));
     }
     if (consumed.length === 0) return;
-    for (const message of consumed) {
+    if (record.pendingAssistantError) {
+      // Pi gave up on the message before and goes on with this one: the run doesn't fail, so it is told here.
+      this.emit(record.ref, {
+        type: "hostUiRequest",
+        sessionRef: record.ref,
+        timestamp: this.now(),
+        ...(record.snapshot.runningRunId ? { runId: record.snapshot.runningRunId } : {}),
+        request: { kind: "notify", requestId: randomUUID(), message: record.pendingAssistantError, level: "error" },
+      });
+      delete record.pendingAssistantError;
+    }
+    for (const { message } of consumed) {
       this.emit(record.ref, {
         type: "queuedMessageStarted",
         sessionRef: record.ref,
@@ -1039,7 +1213,7 @@ export class PiRpcDriver implements SessionDriver {
         message,
       });
     }
-    this.publishQueue(record);
+    this.takeOut(record, consumed);
   }
 
   private failRun(record: SessionRecord, runId: string, message: string): void {
@@ -1050,18 +1224,21 @@ export class PiRpcDriver implements SessionDriver {
    * Terminates a run. `cancelled` runs are the user's own stop: same teardown, but
    * reported as `runCancelled` so the UI never paints them as an error.
    */
-  private endRun(record: SessionRecord, runId: string, outcome: { message: string; refused?: SessionMessageInput } | { cancelled: true }): void {
+  private endRun(record: SessionRecord, runId: string, outcome: ({ message: string } | { cancelled: true }) & { refused?: SessionMessageInput }): void {
     // Stale events after a terminated run are ignored, but accepted manual work (marker, or a
     // compact still awaiting its acknowledgement) is live and must end.
     if (record.suppressRunEvents && !record.snapshot.runningRunId && !record.manualOperation && !record.releaseManualWait) return;
-    const { runningRunId: _runningRunId, compacting: _compacting, queuedMessages: _queuedMessages, ...snapshotWithoutRunId } = record.snapshot;
+    const { pendingStart } = record;
+    delete record.pendingStart;
+    this.closeQuestions(record);
+    this.giveBack(record, "cancelled" in outcome && outcome.refused ? outcome.refused : pendingStart?.input);
+    const { runningRunId: _runningRunId, compacting: _compacting, ...snapshotWithoutRunId } = record.snapshot;
     delete record.cancellingRunId;
+    delete record.heldEnd;
     delete record.pendingAssistantError;
     delete record.manualOperation;
     record.releaseManualWait?.();
     delete record.releaseManualWait;
-    record.queue = [];
-    record.piQueueCounts = emptyQueueCounts();
     record.suppressRunEvents = true;
     record.snapshot = { ...snapshotWithoutRunId, status: "idle", updatedAt: this.now() };
     record.childNeedsRotation = true;
@@ -1512,6 +1689,19 @@ function streamFailureMessage(event: RpcEvent): string | undefined {
   const assistantMessageEvent = event.assistantMessageEvent as Record<string, unknown> | undefined;
   if (assistantMessageEvent?.type !== "error") return undefined;
   return String(assistantMessageEvent.error ?? assistantMessageEvent.reason ?? "Assistant message failed");
+}
+
+/** Only a folder that isn't there; any other trouble with it is left to Pi. */
+function folderIsGone(folder: string): boolean {
+  try {
+    return fs.statSync(folder, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
+function isAssistantMessageEnd(event: RpcEvent): boolean {
+  return event.type === "message_end" && (event.message as Record<string, unknown> | undefined)?.role === "assistant";
 }
 
 function finalizedAssistantMessageFailure(event: RpcEvent): string | undefined {

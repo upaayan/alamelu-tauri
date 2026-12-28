@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from "react";
 import type { RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
-import type { ComposerAttachment, NewThreadEnvironment, WorkspaceRecord } from "./desktop-state";
+import type { ComposerAttachment, NewThreadEnvironment, ReadAttachments, WorkspaceRecord } from "./desktop-state";
 import { AlameluPiLogoMark, ArrowUpIcon, PlusIcon } from "./icons";
 import { fitComposerTextarea } from "./composer-height";
-import { dispatchNativeAttachments, requestNativePickedAttachments } from "./tauri-native-attachments";
+import { requestNativePickedAttachments } from "./tauri-native-attachments";
 import {
   MODEL_OPTIONS_EMPTY_TITLE,
   type ComposerSlashCommand,
@@ -29,7 +29,10 @@ interface NewThreadViewProps {
   readonly lastError?: string;
   readonly lastErrorDetail?: string;
   readonly worktreesUnsupported?: boolean;
+  /** The thread is being created from this draft, which can't be changed meanwhile. */
   readonly starting?: boolean;
+  /** Its files are still being read. */
+  readonly held?: boolean;
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
@@ -65,6 +68,7 @@ interface NewThreadViewProps {
   readonly onSelectSlashOption: (option: ComposerSlashOption) => void;
   readonly onSelectMention: (filePath: string) => void;
   readonly onAddAttachments: (files: File[]) => void;
+  readonly onPickAttachments: (picking: Promise<ReadAttachments>) => void;
   readonly onRemoveAttachment: (attachmentId: string) => void;
   readonly onSubmit: () => void;
 }
@@ -82,6 +86,7 @@ export function NewThreadView({
   lastErrorDetail,
   worktreesUnsupported,
   starting,
+  held,
   provider,
   modelId,
   thinkingLevel,
@@ -117,6 +122,7 @@ export function NewThreadView({
   onSelectSlashOption,
   onSelectMention,
   onAddAttachments,
+  onPickAttachments,
   onRemoveAttachment,
   onSubmit,
 }: NewThreadViewProps) {
@@ -161,6 +167,7 @@ export function NewThreadView({
             <select
               className="new-thread__workspace"
               value={workspace.id}
+              disabled={starting}
               onChange={(event) => {
                 if (event.target.value === NEW_WORKSPACE_OPTION_VALUE) {
                   onPickWorkspace();
@@ -193,6 +200,7 @@ export function NewThreadView({
               composerDraft={prompt}
               setComposerDraft={onChangePrompt}
               composerRef={composerRef}
+              locked={starting}
               attachments={attachments}
               slashSections={slashSections}
               slashOptions={slashOptions}
@@ -227,6 +235,7 @@ export function NewThreadView({
                   worktreeDisabled={workspace.specialKind === "no-repository" || worktreesUnsupported === true}
                   worktreeUnsupported={worktreesUnsupported === true}
                   starting={starting === true}
+                  held={held === true}
                   provider={provider}
                   modelId={modelId}
                   thinkingLevel={thinkingLevel}
@@ -240,6 +249,7 @@ export function NewThreadView({
                   onSetModel={onSetModel}
                   onSetThinking={onSetThinking}
                   onAddAttachments={onAddAttachments}
+                  onPickAttachments={onPickAttachments}
                   onSubmit={onSubmit}
                 />
               )}
@@ -257,6 +267,7 @@ interface NewThreadComposerFooterProps {
   readonly worktreeDisabled: boolean;
   readonly worktreeUnsupported?: boolean;
   readonly starting?: boolean;
+  readonly held?: boolean;
   readonly provider: string | undefined;
   readonly modelId: string | undefined;
   readonly thinkingLevel: string | undefined;
@@ -270,6 +281,7 @@ interface NewThreadComposerFooterProps {
   readonly onSetModel: (provider: string, modelId: string) => void;
   readonly onSetThinking: (level: string) => void;
   readonly onAddAttachments: (files: File[]) => void;
+  readonly onPickAttachments: (picking: Promise<ReadAttachments>) => void;
   readonly onSubmit: () => void;
 }
 
@@ -279,6 +291,7 @@ function NewThreadComposerFooter({
   worktreeDisabled,
   worktreeUnsupported,
   starting,
+  held,
   provider,
   modelId,
   thinkingLevel,
@@ -292,6 +305,7 @@ function NewThreadComposerFooter({
   onSetModel,
   onSetThinking,
   onAddAttachments,
+  onPickAttachments,
   onSubmit,
 }: NewThreadComposerFooterProps) {
   return (
@@ -303,6 +317,7 @@ function NewThreadComposerFooter({
               <button
                 className={`new-thread__environment ${environment === "local" ? "new-thread__environment--active" : ""}`}
                 type="button"
+                disabled={starting}
                 onClick={() => onSelectEnvironment("local")}
               >
                 <span>Local</span>
@@ -310,7 +325,7 @@ function NewThreadComposerFooter({
               <button
                 className={`new-thread__environment ${environment === "worktree" ? "new-thread__environment--active" : ""}`}
                 type="button"
-                disabled={worktreeDisabled}
+                disabled={worktreeDisabled || starting}
                 title={worktreeUnsupported ? "Not available in this build" : undefined}
                 onClick={() => onSelectEnvironment("worktree")}
               >
@@ -323,6 +338,7 @@ function NewThreadComposerFooter({
               provider={provider}
               modelId={modelId}
               thinkingLevel={thinkingLevel}
+              disabled={starting}
               showEmptyModelControl
               unselectedModelLabel={modelOnboarding.unselectedModelLabel}
               emptyModelLabel={MODEL_OPTIONS_EMPTY_TITLE}
@@ -361,16 +377,14 @@ function NewThreadComposerFooter({
               title="Attach"
               className="icon-button composer__attach"
               type="button"
+              disabled={starting}
               onClick={() => {
-                void requestNativePickedAttachments().then((attachments) => {
-                  if (attachments === null) {
-                    fileInputRef.current?.click();
-                    return;
-                  }
-                  if (attachments.length > 0) {
-                    dispatchNativeAttachments(attachments);
-                  }
-                });
+                onPickAttachments(
+                  requestNativePickedAttachments().then((picked) => {
+                    if (!picked) fileInputRef.current?.click();
+                    return picked ?? { attachments: [], refused: [] };
+                  }),
+                );
               }}
             >
               <PlusIcon />
@@ -379,7 +393,7 @@ function NewThreadComposerFooter({
               aria-label="Start thread"
               className="button button--primary button--cta-icon"
               type="button"
-              disabled={!hasContent || modelOnboarding.requiresModelSelection || starting}
+              disabled={!hasContent || modelOnboarding.requiresModelSelection || starting || held}
               onClick={onSubmit}
             >
               <ArrowUpIcon />

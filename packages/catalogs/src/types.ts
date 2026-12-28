@@ -40,6 +40,8 @@ export interface SessionCatalogEntry {
   updatedAt: string;
   archivedAt?: string;
   previewSnippet?: string;
+  /** What was said last in the session, for a search before it is opened. `previewSnippet` can be older. */
+  lastAnswer?: string;
   sessionFilePath?: string;
   status: SessionStatus;
 }

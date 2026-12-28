@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -207,7 +208,7 @@ test('WSL launch wraps Pi RPC and translates session and extension paths', () =>
     '--exec',
     'bash',
     '-lic',
-    'exec pi "$@"',
+    'cd -- "${ALAMELU_PI_FOLDER:?}" || exit 1; exec pi "$@"',
     'alamelu-pi',
     '--mode',
     'rpc',
@@ -216,7 +217,38 @@ test('WSL launch wraps Pi RPC and translates session and extension paths', () =>
   ]);
   assert.deepEqual(spec.args.slice(-2), ['--extension', '/mnt/c/Program Files/Alamelu/recovery.ts']);
   assert.equal(spec.env.PI_CODING_AGENT_DIR, '\\\\wsl.localhost\\Ubuntu\\home\\ubuntu\\.pi\\agent');
-  assert.equal(spec.env.WSLENV, 'EXISTING/u:PI_CODING_AGENT_DIR/p:PI_CODING_AGENT_SESSION_DIR/p');
+  assert.equal(spec.env.ALAMELU_PI_FOLDER, '\\\\wsl.localhost\\Ubuntu\\home\\ubuntu\\playground\\alamelu');
+  assert.equal(spec.env.WSLENV, 'EXISTING/u:PI_CODING_AGENT_DIR/p:PI_CODING_AGENT_SESSION_DIR/p:ALAMELU_PI_FOLDER/p');
+});
+
+test('WSL launch starts pi in the folder it was given, also when .bashrc goes elsewhere', { skip: process.platform === 'win32' }, () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-rpc-wsl-start-')));
+  try {
+    const bin = path.join(root, 'bin');
+    const elsewhere = path.join(root, 'elsewhere');
+    const wanted = path.join(root, 'the right folder');
+    for (const folder of [bin, elsewhere, wanted]) fs.mkdirSync(folder);
+    fs.symlinkSync(wanted, path.join(root, 'link'));
+    fs.writeFileSync(path.join(bin, 'pi'), '#!/bin/sh\nprintf "%s|" "$(pwd -P)" "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(root, '.bashrc'), `export PATH='${bin}':"$PATH"\ncd '${elsewhere}'\n`);
+    fs.writeFileSync(path.join(root, '.bash_profile'), '. ~/.bashrc\n');
+    // What stands after --exec is what WSL runs; it hands over the folder already in Linux form.
+    const { args } = resolvePiRpcSpawnCommand('C:\\Windows\\System32\\wsl.exe', 'C:\\Windows\\System32\\wsl.exe');
+    const start = (folder) => spawnSync(args[1], [...args.slice(2), '--mode', 'a "b" c'], {
+      cwd: wanted,
+      env: { HOME: root, PATH: '/usr/bin:/bin', ...(folder ? { ALAMELU_PI_FOLDER: folder } : {}) },
+      encoding: 'utf8',
+    });
+    assert.equal(start(wanted).stdout, `${wanted}|--mode|a "b" c|`);
+    assert.equal(start(path.join(root, 'link')).stdout, `${wanted}|--mode|a "b" c|`);
+    for (const folder of [path.join(root, 'gone'), undefined]) {
+      const refused = start(folder);
+      assert.equal(refused.stdout, '');
+      assert.notEqual(refused.status, 0);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('WSL command detection is Windows-path aware and preserves existing WSLENV entries', () => {
@@ -224,7 +256,7 @@ test('WSL command detection is Windows-path aware and preserves existing WSLENV 
   assert.equal(isWslPiExecutable('/usr/local/bin/pi'), false);
   assert.deepEqual(resolvePiRpcSpawnCommand('C:\\Windows\\System32\\wsl.exe', 'C:\\Windows\\System32\\wsl.exe'), {
     command: 'C:\\Windows\\System32\\wsl.exe',
-    args: ['--exec', 'bash', '-lic', 'exec pi "$@"', 'alamelu-pi'],
+    args: ['--exec', 'bash', '-lic', 'cd -- "${ALAMELU_PI_FOLDER:?}" || exit 1; exec pi "$@"', 'alamelu-pi'],
   });
   assert.equal(
     buildWslPathEnvironment(
@@ -1102,6 +1134,9 @@ test('PiRpcDriver rotates and accepts Pi provider model and thinking from replac
   driver.subscribe(snapshot.ref, (event) => events.push(event));
 
   await driver.sendUserMessage(snapshot.ref, { text: 'first turn' });
+  // As pi does with its first reply: from here on the thread's file, not the app, keeps the model.
+  fs.mkdirSync(path.join(tmp, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'sessions', 'x_accept-config-session.jsonl'), '{"type":"session","id":"accept-config-session"}\n');
   await driver.sendUserMessage(snapshot.ref, { text: 'second turn' });
 
   const lastConfig = events.filter((event) => event.type === 'sessionUpdated').at(-1)?.snapshot.config;

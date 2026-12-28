@@ -78,7 +78,7 @@ export function ExtensionsView({
             <div className="chat-header__eyebrow">Extensions</div>
             <h1 className="view-header__title">Extensions</h1>
             <p className="view-header__body">
-              Inspect and manage first-class runtime extensions for this workspace.
+              The extensions pi names: those that add commands. Others work without being listed.
             </p>
           </div>
           <div className="view-header__actions">
@@ -104,7 +104,7 @@ export function ExtensionsView({
         <div className="skills-layout">
           <div className="skills-grid" data-testid="extensions-list">
             {filteredExtensions.length === 0 ? (
-              <ExtensionsEmptyState message="Refresh runtime discovery to load workspace and user-level extensions." />
+              <ExtensionsEmptyState searched={query.trim()} />
             ) : (
               filteredExtensions.map((extension) => (
                 <button
@@ -135,55 +135,51 @@ export function ExtensionsView({
             )}
           </div>
 
-          <div className="skill-detail">
-            {selectedExtension ? (
-              <>
-                <div className="skill-detail__header">
-                  <div>
-                    <h2>{selectedExtension.displayName}</h2>
-                    <div className="skill-detail__slash">{selectedExtension.sourceInfo.source}</div>
-                  </div>
-                  <span className={`skill-detail__status ${selectedExtension.enabled ? "skill-detail__status--enabled" : ""}`}>
-                    {selectedExtension.enabled ? "Enabled" : "Disabled"}
-                  </span>
+          {selectedExtension ? (
+            <div className="skill-detail">
+              <div className="skill-detail__header">
+                <div>
+                  <h2>{selectedExtension.displayName}</h2>
+                  <div className="skill-detail__slash">{selectedExtension.sourceInfo.source}</div>
                 </div>
-                <div className="skill-detail__meta-list">
-                  <DetailItem label="Scope" value={selectedExtension.sourceInfo.scope} />
-                  <DetailItem label="Origin" value={selectedExtension.sourceInfo.origin} />
-                  <DetailItem label="Path" value={selectedExtension.path} mono />
-                  {selectedExtension.sourceInfo.baseDir ? (
-                    <DetailItem label="Base dir" value={selectedExtension.sourceInfo.baseDir} mono />
-                  ) : null}
-                </div>
-                <div className="skill-detail__actions">
-                  <button className="button button--secondary" type="button" onClick={() => onOpenExtensionFolder(selectedExtension.path)}>
-                    Open folder
-                  </button>
-                  <button
-                    className="button button--secondary"
-                    type="button"
-                    disabled={togglesManagedExternally}
-                    title={togglesManagedExternally ? "Managed by the pi CLI in this build" : undefined}
-                    onClick={() => onToggleExtension(selectedExtension.path, !selectedExtension.enabled)}
-                  >
-                    {selectedExtension.enabled ? "Disable" : "Enable"}
-                  </button>
-                </div>
+                <span className={`skill-detail__status ${selectedExtension.enabled ? "skill-detail__status--enabled" : ""}`}>
+                  {selectedExtension.enabled ? "Enabled" : "Disabled"}
+                </span>
+              </div>
+              <div className="skill-detail__meta-list">
+                <DetailItem label="Scope" value={selectedExtension.sourceInfo.scope} />
+                <DetailItem label="Origin" value={selectedExtension.sourceInfo.origin} />
+                <DetailItem label="Path" value={selectedExtension.path} mono />
+                {selectedExtension.sourceInfo.baseDir ? (
+                  <DetailItem label="Base dir" value={selectedExtension.sourceInfo.baseDir} mono />
+                ) : null}
+              </div>
+              <div className="skill-detail__actions">
+                <button className="button button--secondary" type="button" onClick={() => onOpenExtensionFolder(selectedExtension.path)}>
+                  Open folder
+                </button>
+                <button
+                  className="button button--secondary"
+                  type="button"
+                  disabled={togglesManagedExternally}
+                  title={togglesManagedExternally ? "Managed by the pi CLI in this build" : undefined}
+                  onClick={() => onToggleExtension(selectedExtension.path, !selectedExtension.enabled)}
+                >
+                  {selectedExtension.enabled ? "Disable" : "Enable"}
+                </button>
+              </div>
 
-                <ExtensionContributionSection title="Commands" items={selectedExtension.commands} emptyLabel="No commands contributed." />
-                <ExtensionCompatibilitySection
-                  commands={selectedExtension.commands}
-                  compatibilityRecords={selectedCompatibilityRecords}
-                />
-                <ExtensionContributionSection title="Tools" items={selectedExtension.tools} emptyLabel="No tools contributed." />
-                <ExtensionContributionSection title="Flags" items={selectedExtension.flags} emptyLabel="No flags contributed." />
-                <ExtensionContributionSection title="Shortcuts" items={selectedExtension.shortcuts} emptyLabel="No shortcuts contributed." />
-                <ExtensionDiagnostics diagnostics={selectedExtension.diagnostics} />
-              </>
-            ) : (
-              <ExtensionsEmptyState message="Refresh runtime discovery to inspect extension metadata and diagnostics." />
-            )}
-          </div>
+              <ExtensionContributionSection title="Commands" items={selectedExtension.commands} />
+              <ExtensionCompatibilitySection
+                commands={selectedExtension.commands}
+                compatibilityRecords={selectedCompatibilityRecords}
+              />
+              <ExtensionContributionSection title="Tools" items={selectedExtension.tools} />
+              <ExtensionContributionSection title="Flags" items={selectedExtension.flags} />
+              <ExtensionContributionSection title="Shortcuts" items={selectedExtension.shortcuts} />
+              <ExtensionDiagnostics diagnostics={selectedExtension.diagnostics} />
+            </div>
+          ) : null}
         </div>
       </div>
     </section>
@@ -207,30 +203,28 @@ function DetailItem({
   );
 }
 
+// An empty list only means that pi doesn't say, so nothing is shown for it.
 function ExtensionContributionSection({
   title,
   items,
-  emptyLabel,
 }: {
   readonly title: string;
   readonly items: readonly string[];
-  readonly emptyLabel: string;
 }) {
+  if (items.length === 0) {
+    return null;
+  }
   return (
     <div className="skill-detail__meta-list">
       <div>
         <div className="skill-detail__meta-label">{title}</div>
-        {items.length > 0 ? (
-          <div className="extension-detail__tokens">
-            {items.map((item) => (
-              <span className="slash-menu__skill-badge" key={item}>
-                {item}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <div className="skill-detail__description">{emptyLabel}</div>
-        )}
+        <div className="extension-detail__tokens">
+          {items.map((item) => (
+            <span className="slash-menu__skill-badge" key={item}>
+              {item}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -241,22 +235,21 @@ function ExtensionDiagnostics({
 }: {
   readonly diagnostics: RuntimeExtensionRecord["diagnostics"];
 }) {
+  if (diagnostics.length === 0) {
+    return null;
+  }
   return (
     <div className="skill-detail__meta-list">
       <div>
         <div className="skill-detail__meta-label">Diagnostics</div>
-        {diagnostics.length > 0 ? (
-          <div className="extension-detail__diagnostics">
-            {diagnostics.map((diagnostic, index) => (
-              <div className={`activity-item activity-item--${diagnostic.type === "error" ? "error" : "info"}`} key={`${diagnostic.message}:${index}`}>
-                <div className="activity-item__text">{diagnostic.message}</div>
-                {diagnostic.path ? <div className="activity-item__meta">{diagnostic.path}</div> : null}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="skill-detail__description">No diagnostics reported.</div>
-        )}
+        <div className="extension-detail__diagnostics">
+          {diagnostics.map((diagnostic, index) => (
+            <div className={`activity-item activity-item--${diagnostic.type === "error" ? "error" : "info"}`} key={`${diagnostic.message}:${index}`}>
+              <div className="activity-item__text">{diagnostic.message}</div>
+              {diagnostic.path ? <div className="activity-item__meta">{diagnostic.path}</div> : null}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -306,11 +299,11 @@ function ExtensionCompatibilitySection({
   );
 }
 
-function ExtensionsEmptyState({ message }: { readonly message: string }) {
+function ExtensionsEmptyState({ searched }: { readonly searched: string }) {
   return (
     <div className="empty-state">
-      <h2>No extensions found</h2>
-      <p>{message}</p>
+      <h2>{searched ? "No extensions found" : "pi names no extensions here"}</h2>
+      <p>{searched ? `None of them matches "${searched}".` : "It names them once a thread of this folder is open."}</p>
     </div>
   );
 }

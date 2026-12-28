@@ -25,11 +25,13 @@ import type { RuntimeSettingsSnapshot } from "@alamelu-pi/session-driver/runtime
 import type {
   AppView,
   ComposerAttachment,
+  ComposerSendOptions,
   ComposerImageAttachment,
   CreateSessionInput,
   CreateWorktreeInput,
   DesktopAppState,
   NotificationPreferences,
+  ReadAttachments,
   RemoveWorktreeInput,
   SelectedTranscriptRecord,
   StartThreadInput,
@@ -150,7 +152,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.createSession, input) as Promise<DesktopAppState>,
   startThread: (input: StartThreadInput) =>
     ipcRenderer.invoke(desktopIpc.startThread, input) as Promise<DesktopAppState>,
-  cancelCurrentRun: () => ipcRenderer.invoke(desktopIpc.cancelCurrentRun) as Promise<DesktopAppState>,
+  cancelCurrentRun: (target?: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.cancelCurrentRun, target) as Promise<DesktopAppState>,
   setActiveView: (view: AppView) =>
     ipcRenderer.invoke(desktopIpc.setActiveView, view) as Promise<DesktopAppState>,
   setSidebarCollapsed: (collapsed: boolean) =>
@@ -159,10 +162,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.refreshRuntime, workspaceId) as Promise<DesktopAppState>,
   setModelSettingsScopeMode: (mode: "app-global" | "per-repo") =>
     ipcRenderer.invoke(desktopIpc.setModelSettingsScopeMode, mode) as Promise<DesktopAppState>,
-  setDefaultModel: (workspaceId: string, provider: string, modelId: string) =>
-    ipcRenderer.invoke(desktopIpc.setDefaultModel, workspaceId, provider, modelId) as Promise<DesktopAppState>,
-  setDefaultThinkingLevel: (workspaceId: string, thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) =>
-    ipcRenderer.invoke(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel) as Promise<DesktopAppState>,
+  setDefaultModel: (workspaceId: string, provider: string, modelId: string, scope: "app-global" | "per-repo") =>
+    ipcRenderer.invoke(desktopIpc.setDefaultModel, workspaceId, provider, modelId, scope) as Promise<DesktopAppState>,
+  setDefaultThinkingLevel: (workspaceId: string, thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"], scope: "app-global" | "per-repo") =>
+    ipcRenderer.invoke(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel, scope) as Promise<DesktopAppState>,
   setSessionModel: (workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
     ipcRenderer.invoke(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId, thinkingLevel) as Promise<DesktopAppState>,
   continueWithModel: (workspaceId: string, sessionId: string, provider: string, modelId: string, thinkingLevel?: string) =>
@@ -187,8 +190,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.setEnableSkillCommands, workspaceId, enabled) as Promise<DesktopAppState>,
   setAutoCompaction: (workspaceId: string, enabled: boolean) =>
     ipcRenderer.invoke(desktopIpc.setAutoCompaction, workspaceId, enabled) as Promise<DesktopAppState>,
-  setScopedModelPatterns: (workspaceId: string, patterns: readonly string[]) =>
-    ipcRenderer.invoke(desktopIpc.setScopedModelPatterns, workspaceId, patterns) as Promise<DesktopAppState>,
+  setScopedModelPatterns: (workspaceId: string, patterns: readonly string[], scope: "app-global" | "per-repo") =>
+    ipcRenderer.invoke(desktopIpc.setScopedModelPatterns, workspaceId, patterns, scope) as Promise<DesktopAppState>,
   setSkillEnabled: (workspaceId: string, filePath: string, enabled: boolean) =>
     ipcRenderer.invoke(desktopIpc.setSkillEnabled, workspaceId, filePath, enabled) as Promise<DesktopAppState>,
   setExtensionEnabled: (workspaceId: string, filePath: string, enabled: boolean) =>
@@ -240,12 +243,12 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.notificationPermissionStatusChanged, handler);
     };
   },
-  pickComposerAttachments: () => ipcRenderer.invoke(desktopIpc.pickComposerAttachments) as Promise<DesktopAppState>,
+  pickComposerAttachments: () => ipcRenderer.invoke(desktopIpc.pickComposerAttachments) as Promise<ReadAttachments>,
   readClipboardImage: () => ipcRenderer.sendSync(desktopIpc.readClipboardImage) as ComposerImageAttachment | null,
-  addComposerAttachments: (attachments: readonly ComposerAttachment[]) =>
-    ipcRenderer.invoke(desktopIpc.addComposerAttachments, attachments) as Promise<DesktopAppState>,
-  removeComposerAttachment: (attachmentId: string) =>
-    ipcRenderer.invoke(desktopIpc.removeComposerAttachment, attachmentId) as Promise<DesktopAppState>,
+  addComposerAttachments: (attachments: readonly ComposerAttachment[], target?: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.addComposerAttachments, attachments, target) as Promise<DesktopAppState>,
+  removeComposerAttachment: (attachmentId: string, target?: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.removeComposerAttachment, attachmentId, target) as Promise<DesktopAppState>,
   editQueuedComposerMessage: (messageId: string, currentDraft?: string) =>
     ipcRenderer.invoke(desktopIpc.editQueuedComposerMessage, messageId, currentDraft) as Promise<DesktopAppState>,
   cancelQueuedComposerEdit: () =>
@@ -254,10 +257,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.removeQueuedComposerMessage, messageId) as Promise<DesktopAppState>,
   steerQueuedComposerMessage: (messageId: string) =>
     ipcRenderer.invoke(desktopIpc.steerQueuedComposerMessage, messageId) as Promise<DesktopAppState>,
-  updateComposerDraft: (composerDraft: string) =>
-    ipcRenderer.invoke(desktopIpc.updateComposerDraft, composerDraft) as Promise<DesktopAppState>,
-  submitComposer: (text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) =>
-    ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<DesktopAppState>,
+  updateComposerDraft: (composerDraft: string, target?: WorkspaceSessionTarget, seen?: number) =>
+    ipcRenderer.invoke(desktopIpc.updateComposerDraft, composerDraft, target, seen) as Promise<void>,
+  submitComposer: (text: string, options?: ComposerSendOptions, target?: WorkspaceSessionTarget) =>
+    ipcRenderer.invoke(desktopIpc.submitComposer, text, options, target) as Promise<DesktopAppState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
     ipcRenderer.invoke(desktopIpc.getSessionTree, target) as Promise<SessionTreeSnapshot>,
   navigateSessionTree: (target: WorkspaceSessionTarget, targetId: string, options?: NavigateSessionTreeOptions) =>

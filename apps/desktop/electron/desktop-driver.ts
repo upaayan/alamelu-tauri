@@ -38,7 +38,11 @@ export interface DesktopSessionDriver extends SessionDriver {
   syncWorkspace(path: string, displayName?: string): Promise<SyncWorkspaceResult>;
   renameWorkspace(workspaceId: WorkspaceId, displayName: string): Promise<void>;
   removeWorkspace(workspaceId: WorkspaceId): Promise<void>;
+  /** The last answer, kept with the thread so that it can be searched before it is opened. */
+  savePreview(sessionRef: SessionRef, preview: string): Promise<void>;
   getTranscript(sessionRef: SessionRef): Promise<readonly SessionTranscriptItem[]>;
+  /** What pi's own file has of the thread; starts no pi. */
+  getSavedTranscript(sessionRef: SessionRef): readonly SessionTranscriptItem[];
   getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot>;
   getSessionUsage(sessionRef: SessionRef): Promise<SessionUsage | undefined>;
   navigateSessionTree(

@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, mkdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { access, mkdir, readFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import {
   buildPiRpcPathEnv,
   buildWslPathEnvironment,
@@ -31,6 +31,7 @@ import {
   type ExternalPiAuthStatus,
 } from "./external-pi-auth-bridge";
 import { parsePiListModels } from "./external-pi-model-parser";
+import { editSettingsFile } from "./settings-file";
 
 const LIST_MODELS_TIMEOUT_MS = 30_000;
 const SETTINGS_WRITE_MODE = 0o600;
@@ -305,7 +306,7 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
       PI_CODING_AGENT_DIR: this.options.agentDir,
     };
     const env = isWslPiExecutable(resolvedPiBin)
-      ? buildWslPathEnvironment(baseEnv, ["PI_CODING_AGENT_DIR"])
+      ? buildWslPathEnvironment({ ...baseEnv, ALAMELU_PI_FOLDER: cwd }, ["PI_CODING_AGENT_DIR", "ALAMELU_PI_FOLDER"])
       : baseEnv;
     return new Promise((resolve, reject) => {
       execFile(command.command, [...command.args, ...args], {
@@ -387,9 +388,8 @@ export class ExternalPiRuntimeSupervisor implements DesktopRuntimeSupervisor {
 
   private async updateSettings(mutator: (settings: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
     const settingsPath = join(this.options.agentDir, "settings.json");
-    const before = await readJsonRecord(settingsPath);
-    const next = mutator({ ...before });
-    await writeJsonAtomic(settingsPath, next);
+    await mkdir(this.options.agentDir, { recursive: true, mode: 0o700 });
+    await editSettingsFile(settingsPath, async () => mutator(await readJsonRecord(settingsPath)), SETTINGS_WRITE_MODE);
   }
 }
 
@@ -472,7 +472,7 @@ function enabledModelPatternsFromRecord(record: Record<string, unknown>): readon
 }
 
 function isThinkingLevel(value: unknown): value is RuntimeSettingsSnapshot["defaultThinkingLevel"] {
-  return value === "off" || value === "minimal" || value === "low" || value === "medium" || value === "high" || value === "xhigh";
+  return value === "off" || value === "minimal" || value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
 }
 
 async function readJsonRecord(filePath: string): Promise<Record<string, unknown>> {
@@ -509,26 +509,6 @@ function customModelLabels(modelsJson: Record<string, unknown>): Map<string, str
     }
   }
   return labels;
-}
-
-async function writeJsonAtomic(filePath: string, value: Record<string, unknown>): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
-  const existingMode = await fileMode(filePath);
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, { mode: existingMode ?? SETTINGS_WRITE_MODE });
-  await chmod(tmpPath, existingMode ?? SETTINGS_WRITE_MODE).catch(() => undefined);
-  await rename(tmpPath, filePath);
-}
-
-async function fileMode(filePath: string): Promise<number | undefined> {
-  try {
-    return (await stat(filePath)).mode & 0o777;
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return undefined;
-    }
-    throw error;
-  }
 }
 
 async function realPiPath(piBin: string): Promise<string> {

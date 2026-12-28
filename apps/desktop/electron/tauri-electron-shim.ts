@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -16,7 +17,7 @@ interface SyntheticIpcEvent {
 interface BackendTransport {
   emitEvent(channel: string, payload: unknown): void;
   emitNotification(id: string, title: string, body: string): void;
-  requestNative(method: "notification-status" | "notification-request"): Promise<string>;
+  requestNative(method: "notification-status" | "notification-request" | "open-external", url?: string): Promise<string>;
 }
 
 export interface NativeWindowState {
@@ -289,10 +290,34 @@ async function openTarget(target: string): Promise<void> {
   await execFileAsync("xdg-open", [target]);
 }
 
-export const shell = {
-  openExternal: openTarget,
-  openPath: openTarget,
-};
+async function openExternal(url: string): Promise<void> {
+  // cmd.exe ends an address at its first "&".
+  if (platform() === "win32") {
+    await transport().requestNative("open-external", url);
+    return;
+  }
+  await openTarget(url);
+}
+
+/** pi names its files the way Linux sees them; Explorer needs the Windows name of the same folder. */
+function windowsPath(target: string): string {
+  const drive = /^\/mnt\/([a-z])(\/.*)?$/.exec(target);
+  if (drive) {
+    return `${drive[1]}:${(drive[2] ?? "/").replaceAll("/", "\\")}`;
+  }
+  const linux = /^\\\\wsl(?:\.localhost|\$)\\[^\\]+/i.exec(process.env.PI_CODING_AGENT_DIR ?? "");
+  return target.startsWith("/") && linux ? linux[0] + target.replaceAll("/", "\\") : target;
+}
+
+async function openPath(target: string): Promise<void> {
+  const shown = platform() === "win32" ? windowsPath(target) : target;
+  if (!existsSync(shown)) {
+    throw new Error(`The folder ${shown} isn't there.`);
+  }
+  await openTarget(shown);
+}
+
+export const shell = { openExternal, openPath };
 
 export const dialog = {
   async showOpenDialog(): Promise<{ canceled: boolean; filePaths: string[] }> {

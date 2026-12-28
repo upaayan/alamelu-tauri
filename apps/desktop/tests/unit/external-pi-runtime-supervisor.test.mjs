@@ -55,6 +55,18 @@ console.log(JSON.stringify({ cwd: process.cwd(), agentDir: process.env.PI_CODING
   }
 });
 
+test("metadata probes in WSL name the folder their shell must go back to", { skip: process.platform === "win32" }, async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "app-metadata-wsl-")));
+  try {
+    const piBin = path.join(root, "wsl.exe");
+    writeFileSync(piBin, '#!/bin/sh\necho "$ALAMELU_PI_FOLDER $WSLENV"\n', { mode: 0o755 });
+    const supervisor = new ExternalPiRuntimeSupervisor({ piBin, agentDir: root, userDataDir: root, env: { WSLENV: "" } });
+    assert.equal(await supervisor.runPi(["--list-models"]), `${root}/runtime-metadata PI_CODING_AGENT_DIR/p:ALAMELU_PI_FOLDER/p\n`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("refresh turns on signed-in providers' models only for a plain provider/model list", async () => {
   const writes = [];
   const refreshWith = async (patterns) => {

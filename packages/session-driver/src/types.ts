@@ -186,11 +186,19 @@ export interface AssistantDeltaEvent extends SessionEventBase {
 
 export interface AssistantMessageCompletedEvent extends SessionEventBase {
   readonly type: "assistantMessageCompleted";
+  /** The answer broke off and the agent tries it again: its text so far is taken back. */
+  readonly discarded?: true;
 }
 
 export interface QueuedMessageStartedEvent extends SessionEventBase {
   readonly type: "queuedMessageStarted";
   readonly message: SessionQueuedMessage;
+}
+
+/** Messages the agent never took, given back when their run ends: before the event that ends it, or later if the agent only then refuses one. */
+export interface MessagesReturnedEvent extends SessionEventBase {
+  readonly type: "messagesReturned";
+  readonly messages: readonly SessionQueuedMessage[];
 }
 
 export interface ToolStartedEvent extends SessionEventBase {
@@ -349,6 +357,12 @@ export interface HostUiRequestEvent extends SessionEventBase {
   readonly request: HostUiRequest;
 }
 
+/** A question that ended without an answer: its time ran out, or its run or its agent process ended. */
+export interface HostUiRequestClosedEvent extends SessionEventBase {
+  readonly type: "hostUiRequestClosed";
+  readonly requestId: string;
+}
+
 export interface ExtensionCompatibilityIssueEvent extends SessionEventBase {
   readonly type: "extensionCompatibilityIssue";
   readonly issue: ExtensionCompatibilityIssue;
@@ -365,6 +379,7 @@ export type SessionDriverEvent =
   | AssistantDeltaEvent
   | AssistantMessageCompletedEvent
   | QueuedMessageStartedEvent
+  | MessagesReturnedEvent
   | ToolStartedEvent
   | ToolUpdatedEvent
   | ToolFinishedEvent
@@ -374,6 +389,7 @@ export type SessionDriverEvent =
   | RunFailedEvent
   | RunCancelledEvent
   | HostUiRequestEvent
+  | HostUiRequestClosedEvent
   | ExtensionCompatibilityIssueEvent
   | SessionClosedEvent;
 
@@ -395,7 +411,8 @@ export interface SessionDriver {
   setSessionThinkingLevel(sessionRef: SessionRef, thinkingLevel: string): Promise<SessionConfig>;
   renameSession(sessionRef: SessionRef, title: string): Promise<void>;
   compactSession(sessionRef: SessionRef, customInstructions?: string): Promise<void>;
-  reloadSession(sessionRef: SessionRef): Promise<void>;
+  /** Whether prompts, skills and extensions are read again already; if not, a busy or asking thread takes them up with its next message. */
+  reloadSession(sessionRef: SessionRef): Promise<boolean>;
   getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot>;
   navigateSessionTree(
     sessionRef: SessionRef,

@@ -94,8 +94,9 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
     await composer.fill("/thinking");
     const optionsMenu = window.getByTestId("slash-options-menu");
     await expect(optionsMenu).toBeVisible();
-    await expect(optionsMenu).toContainText("Low");
-    await expect(optionsMenu).toContainText("Extra High");
+    // The levels gpt-5 has.
+    await expect(optionsMenu.locator(".slash-menu__option-title")).toHaveText(["Minimal", "Low", "Medium", "High"]);
+    await composer.press("ArrowDown");
     await composer.press("ArrowDown");
     await composer.press("ArrowDown");
     await composer.press("Enter");
@@ -105,6 +106,7 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
 
     await composer.fill("Keep the draft /thinking");
     await expect(optionsMenu).toBeVisible();
+    await composer.press("ArrowDown");
     await composer.press("ArrowDown");
     await composer.press("Enter");
     await expect(optionsMenu).toHaveCount(0);
@@ -117,7 +119,7 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
       if (!app) {
         throw new Error("piApp IPC bridge is unavailable");
       }
-      await app.setScopedModelPatterns(workspaceId, ["fake-provider/fake-model"]);
+      await app.setScopedModelPatterns(workspaceId, ["fake-provider/fake-model"], "app-global");
     }, { workspaceId: selectedWorkspaceId });
 
     await composer.fill("/model");

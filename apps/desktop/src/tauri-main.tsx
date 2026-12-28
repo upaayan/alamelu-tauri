@@ -2,14 +2,14 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
-import type { ComposerAttachment } from "./desktop-state";
+import type { ComposerAttachment, ReadAttachments } from "./desktop-state";
 import { installTauriBridge } from "./tauri-bridge";
 import { dispatchNativeAttachments } from "./tauri-native-attachments";
 import "./styles.css";
 
 async function installNativeFileDrop(): Promise<void> {
   const { getCurrentWebview } = await import("@tauri-apps/api/webview");
-  await getCurrentWebview().onDragDropEvent(async (event) => {
+  await getCurrentWebview().onDragDropEvent((event) => {
     if (event.payload.type !== "drop") {
       return;
     }
@@ -17,15 +17,29 @@ async function installNativeFileDrop(): Promise<void> {
     if (paths.length === 0) {
       return;
     }
-    const attachments = await invoke<ComposerAttachment[]>("native_attachments_from_paths", { paths });
-    dispatchNativeAttachments(attachments);
+    dispatchNativeAttachments(invoke<ReadAttachments>("native_attachments_from_paths", { paths }));
   });
 }
 
+const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
+
+function showStart(title: string, text?: string): void {
+  root.render(
+    <div className="shell shell--loading">
+      <main className="loading-card">
+        <div className="loading-card__eyebrow">Alamelu Pi</div>
+        <h1>{title}</h1>
+        {text ? <p>{text}</p> : null}
+      </main>
+    </div>,
+  );
+}
+
 async function main(): Promise<void> {
+  showStart("Starting…");
   await installTauriBridge();
   await installNativeFileDrop();
-  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  root.render(
     <React.StrictMode>
       <App />
     </React.StrictMode>,
@@ -143,7 +157,7 @@ async function recordSmoke(): Promise<void> {
     ? [String(nativeAttachment.fsPath)]
     : [];
   const droppedAttachments = droppedPaths.length > 0
-    ? await invoke<ComposerAttachment[]>("native_attachments_from_paths", { paths: droppedPaths })
+    ? (await invoke<ReadAttachments>("native_attachments_from_paths", { paths: droppedPaths })).attachments
     : [];
   if (droppedAttachments[0]) {
     await window.piApp?.addComposerAttachments(droppedAttachments);
@@ -293,8 +307,5 @@ async function waitForAsync(
 }
 
 void main().catch((error) => {
-  const root = document.getElementById("root");
-  if (root) {
-    root.textContent = `Alamelu Pi could not start: ${error instanceof Error ? error.message : String(error)}`;
-  }
+  showStart("Alamelu Pi could not start", error instanceof Error ? error.message : String(error));
 });

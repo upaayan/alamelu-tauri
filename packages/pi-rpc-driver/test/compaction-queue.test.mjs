@@ -186,7 +186,8 @@ test("V3 follow-ups while running stay visible from dispatch and leave on Pi's c
   const c = driver.sendUserMessage(ref, { id: "qc", text: "/ext", deliverAs: "followUp" });
   assert.deepEqual(queuedTexts(events), ["B", "/ext"]);
   client.fail("follow_up", 'Extension command "/ext" cannot be queued.');
-  await assert.rejects(c, /cannot be queued/);
+  await c;
+  assert.deepEqual(events.filter((event) => event.type === "messagesReturned").map((event) => event.messages.map((message) => message.id)), [["qc"]], "it comes back to him");
   assert.deepEqual(queuedTexts(events), ["B"], "a rejected insertion removes only its entry");
   assert.equal(client.of("follow_up").length, 3, "no duplicate sends");
   assert.equal(client.of("prompt").length, 1);
@@ -213,7 +214,7 @@ test("V4 manual compaction: three Sends are held, then one prompt and two follow
   assert.equal(events.find((event) => event.type === "compactionStarted").reason, "manual");
   client.emit({ type: "compaction_end", reason: "manual", aborted: false, willRetry: false, result: { tokensBefore: 90000, estimatedTokensAfter: 20000 } });
   assert.equal(events.find((event) => event.type === "compactionEnded").outcome, "completed");
-  assert.equal(lastSnapshot(events).status, "idle");
+  assert.equal(lastSnapshot(events).status, "running", "the first held message has its turn already");
   client.ack("compact", { data: { summary: "s", tokensBefore: 90000, estimatedTokensAfter: 20000 } });
   await flush();
   await flush();
@@ -461,7 +462,7 @@ test("V11 after Stop, a malformed compact acknowledgement following compaction_e
   client.emit({ type: "compaction_start", reason: "manual" });
   client.emit({ type: "compaction_end", reason: "manual", aborted: false, willRetry: false, result: { tokensBefore: 1000, estimatedTokensAfter: 500 } });
   assert.equal(events.find((event) => event.type === "compactionEnded").outcome, "completed");
-  assert.equal(lastSnapshot(events).status, "idle");
+  assert.equal(lastSnapshot(events).status, "running");
   // Pi's acknowledgement line is malformed while stdout stays open: the command never settles.
   client.emit({ type: "rpc_parse_error", line: '{"type":"response"', error: "Unexpected end of JSON input" });
   assert.equal(count(events, "runFailed"), 1, "the failure is reported once despite stale-run suppression");

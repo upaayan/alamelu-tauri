@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { sessionKey } from "@alamelu-pi/session-driver";
@@ -42,14 +42,23 @@ export interface SessionFileCatalogStorage extends CatalogStorage {
   ): Promise<void>;
 }
 
+interface OpenCatalogFile {
+  state?: CatalogFileState;
+  loadPromise?: Promise<void>;
+  writeQueue: Promise<void>;
+}
+
+/** One copy of each file for the whole app: two stores with a copy each save over what the other has added. */
+const openCatalogFiles = new Map<string, OpenCatalogFile>();
+
 export class JsonCatalogStore implements SessionFileCatalogStorage {
   private readonly filePath: string;
-  private state: CatalogFileState | undefined;
-  private loadPromise: Promise<void> | undefined;
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly file: OpenCatalogFile;
 
   constructor(options: JsonCatalogStoreOptions = {}) {
     this.filePath = options.catalogFilePath ? resolve(options.catalogFilePath) : defaultCatalogFilePath();
+    this.file = openCatalogFiles.get(this.filePath) ?? { writeQueue: Promise.resolve() };
+    openCatalogFiles.set(this.filePath, this.file);
   }
 
   readonly workspaces = {
@@ -75,18 +84,13 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
         }
       });
     },
+    /** Its sessions stay in the file, unlisted, and are back when the workspace is added again. */
     deleteWorkspace: async (workspaceId: WorkspaceId): Promise<void> => {
       await this.mutateState((state) => {
         state.workspaces = state.workspaces.filter((workspace) => workspace.workspaceId !== workspaceId);
-        state.sessions = state.sessions.filter((session) => session.workspaceId !== workspaceId);
         state.worktrees = state.worktrees.filter(
           (worktree) => !(worktree.workspaceId === workspaceId && worktree.kind === "primary"),
         );
-        for (const key of Object.keys(state.sessionFiles)) {
-          if (key.startsWith(`${workspaceId}:`)) {
-            delete state.sessionFiles[key];
-          }
-        }
       });
     },
   };
@@ -143,8 +147,9 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
   readonly sessions = {
     listSessions: async (workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> => {
       const state = await this.getState();
+      const workspaceIds = new Set(state.workspaces.map((workspace) => workspace.workspaceId));
       const sessions = state.sessions
-        .filter((entry) => (workspaceId ? entry.workspaceId === workspaceId : true))
+        .filter((entry) => workspaceIds.has(entry.workspaceId) && (workspaceId ? entry.workspaceId === workspaceId : true))
         .sort(compareSessionEntries)
         .map(cloneSessionEntry);
       return { sessions };
@@ -163,6 +168,21 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
         } else {
           state.sessions.push(next);
         }
+      });
+    },
+    /** Changes the entry as it is at that moment, so that two changes at the same time both last. */
+    updateSession: async (
+      sessionRef: SessionRef,
+      change: (entry: SessionCatalogEntry | undefined) => SessionCatalogEntry | undefined,
+    ): Promise<void> => {
+      await this.mutateState((state) => {
+        const key = sessionKey(sessionRef);
+        const index = state.sessions.findIndex((session) => sessionKey(session.sessionRef) === key);
+        const next = change(index >= 0 ? cloneSessionEntry(state.sessions[index] as SessionCatalogEntry) : undefined);
+        if (!next) {
+          return false;
+        }
+        state.sessions.splice(index >= 0 ? index : state.sessions.length, index >= 0 ? 1 : 0, next);
       });
     },
     deleteSession: async (sessionRef: SessionRef): Promise<void> => {
@@ -217,27 +237,33 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
     });
   }
 
+  /** With every change asked for so far that could be saved. */
   private async getState(): Promise<CatalogFileState> {
-    if (this.state) {
-      return this.state;
+    await this.file.writeQueue;
+    return this.getSavedState();
+  }
+
+  private async getSavedState(): Promise<CatalogFileState> {
+    if (this.file.state) {
+      return this.file.state;
     }
-    if (!this.loadPromise) {
-      this.loadPromise = this.loadState();
+    if (!this.file.loadPromise) {
+      this.file.loadPromise = this.loadState();
     }
-    await this.loadPromise;
-    if (!this.state) {
-      this.state = createEmptyState();
+    await this.file.loadPromise;
+    if (!this.file.state) {
+      this.file.state = createEmptyState();
     }
-    return this.state;
+    return this.file.state;
   }
 
   private async loadState(): Promise<void> {
     try {
       const raw = await readFile(this.filePath, "utf8");
-      this.state = parseState(raw, this.filePath);
+      this.file.state = parseState(raw, this.filePath);
     } catch (error) {
       if (isMissingFileError(error)) {
-        this.state = createEmptyState();
+        this.file.state = createEmptyState();
         return;
       }
       throw error;
@@ -245,30 +271,22 @@ export class JsonCatalogStore implements SessionFileCatalogStorage {
   }
 
   private async mutateState(mutator: (state: CatalogFileState) => void | false): Promise<void> {
-    const state = await this.getState();
-    if (mutator(state) === false) {
-      return;
-    }
-    await this.persistState(state);
-  }
-
-  private async persistState(state: CatalogFileState): Promise<void> {
-    const operation = this.writeQueue.then(async () => {
+    const operation = this.file.writeQueue.then(async () => {
+      // A copy, which counts once it is saved: a change the disk refuses must not go out with the next one.
+      const state = structuredClone(await this.getSavedState());
+      if (mutator(state) === false) {
+        return;
+      }
       await mkdir(dirname(this.filePath), { recursive: true });
       const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
       const payload = `${JSON.stringify(state, null, 2)}\n`;
       await writeFile(tmpPath, payload, "utf8");
-      try {
-        await unlink(this.filePath);
-      } catch (error) {
-        if (!isMissingFileError(error)) {
-          throw error;
-        }
-      }
+      // Replaces the old file in one step: there is no moment without a list.
       await rename(tmpPath, this.filePath);
+      this.file.state = state;
     });
 
-    this.writeQueue = operation.then(
+    this.file.writeQueue = operation.then(
       () => undefined,
       () => undefined,
     );
@@ -296,13 +314,17 @@ function parseState(raw: string, filePath: string): CatalogFileState {
   if (!parsed || (parsed.version !== 1 && parsed.version !== 2)) {
     throw new Error(`Unsupported catalog file format in ${filePath}.`);
   }
+  const { workspaces = [], sessions = [], worktrees = [], sessionFiles = {} } = parsed;
+  if (![workspaces, sessions, worktrees].every(Array.isArray) || !isRecord(sessionFiles)) {
+    throw new Error(`Damaged list in ${filePath}.`);
+  }
 
   return {
     version: 2,
-    workspaces: Array.isArray(parsed.workspaces) ? parsed.workspaces.map(cloneWorkspaceEntry) : [],
-    sessions: Array.isArray(parsed.sessions) ? parsed.sessions.map(cloneSessionEntry) : [],
-    worktrees: Array.isArray(parsed.worktrees) ? parsed.worktrees.map(cloneWorktreeEntry) : [],
-    sessionFiles: isRecord(parsed.sessionFiles) ? { ...parsed.sessionFiles } : {},
+    workspaces: workspaces.map(cloneWorkspaceEntry),
+    sessions: sessions.map(cloneSessionEntry),
+    worktrees: worktrees.map(cloneWorktreeEntry),
+    sessionFiles: { ...sessionFiles },
   };
 }
 

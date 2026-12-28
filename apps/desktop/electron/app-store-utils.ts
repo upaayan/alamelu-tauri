@@ -218,7 +218,7 @@ function buildSessionRecord(
 ): SessionRecord {
   const key = sessionKey(session.sessionRef);
   const transcript = transcriptCache.get(key) ?? [];
-  const preview = previewFromTranscript(transcript) ?? session.previewSnippet ?? session.title;
+  const preview = previewFromTranscript(transcript) ?? session.lastAnswer ?? session.previewSnippet ?? session.title;
   const lastViewedAt = lastViewedAtBySession.get(key);
   return {
     id: session.sessionRef.sessionId,
@@ -273,17 +273,6 @@ export function makeTranscriptMessage(role: "user" | "assistant", text: string):
     role,
     text,
     createdAt: new Date().toISOString(),
-  };
-}
-
-export function makeTranscriptMessageWithAttachments(
-  role: "user" | "assistant",
-  text: string,
-  attachments: NonNullable<Extract<TranscriptMessage, { kind: "message" }>["attachments"]>,
-): TranscriptMessage {
-  return {
-    ...makeTranscriptMessage(role, text),
-    ...(attachments?.length ? { attachments: attachments.map((attachment) => ({ ...attachment })) } : {}),
   };
 }
 

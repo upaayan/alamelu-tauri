@@ -53,3 +53,10 @@ test("Tauri bridge exposes every PiDesktopApi property", () => {
 
   assert.deepEqual(actual, expected);
 });
+
+test("the shell knows the backend's sign-in request and its wish to open an address", () => {
+  const shell = fs.readFileSync(path.join(desktopDir, "src-tauri", "src", "lib.rs"), "utf8");
+  const channel = /loginProvider: ("[^"]+")/.exec(fs.readFileSync(path.join(desktopDir, "src", "ipc.ts"), "utf8"))[1];
+  assert.ok(shell.includes(`channel == ${channel}`), "a sign-in has no time limit");
+  assert.ok(shell.includes('"open-external" =>'), "an address goes through the shell");
+});

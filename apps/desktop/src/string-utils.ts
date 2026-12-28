@@ -31,3 +31,8 @@ export function formatRelativeTime(value: string): string {
   const diffYears = Math.floor(diffDays / 365);
   return `${diffYears}y`;
 }
+
+/** Two texts for the message box, one empty line apart. */
+export function joinDrafts(first: string, second: string): string {
+  return [first, second].filter((text) => text.trim()).join("\n\n");
+}

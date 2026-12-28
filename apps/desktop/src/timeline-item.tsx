@@ -1,7 +1,7 @@
 import type { SessionTranscriptMessage } from "@alamelu-pi/session-driver";
 import type { TimelineActivity, TimelineToolCall, TimelineSummary, TranscriptMessage } from "./timeline-types";
 import { MessageMarkdown } from "./message-markdown";
-import { InlineDiff, extractDiffFromOutput } from "./diff-inline";
+import { InlineDiff, extractDiffFromOutput, parseDiff } from "./diff-inline";
 import { ChevronRightIcon, CopyIcon, DiffIcon, FileIcon } from "./icons";
 import { extensionToLanguage } from "./syntax-highlight";
 
@@ -75,7 +75,7 @@ function TimelineMessage({
               )}
             </div>
           ) : null}
-          <MessageMarkdown text={item.text} />
+          <div className="message__content message__content--plain">{item.text}</div>
         </div>
       </article>
     );
@@ -159,7 +159,7 @@ function TimelineToolCallItem({
               <span className="timeline-tool__stat-del">-{diffStats.removed}</span>
             </span>
           ) : null}
-          <span className="timeline-tool__meta-inline">{`${item.toolName} \u00b7 ${statusLabel(item.status)}`}</span>
+          <span className="timeline-tool__meta-inline">{`${item.toolName} \u00b7 ${statusLabel(item)}`}</span>
         </button>
         {filePath && onViewFileInDiff ? (
           <button
@@ -247,16 +247,11 @@ function shortenPath(filePath: string): string {
 }
 
 function countDiffStats(diff: string): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      added += 1;
-    } else if (line.startsWith("-") && !line.startsWith("---")) {
-      removed += 1;
-    }
-  }
-  return { added, removed };
+  const lines = parseDiff(diff);
+  return {
+    added: lines.filter((line) => line.type === "added").length,
+    removed: lines.filter((line) => line.type === "removed").length,
+  };
 }
 
 function formatToolContent(input: unknown, output: unknown): string {
@@ -270,10 +265,10 @@ function formatToolContent(input: unknown, output: unknown): string {
   return parts.join("\n\n");
 }
 
-function statusLabel(status: "running" | "success" | "error") {
+function statusLabel({ status, detail }: TimelineToolCall) {
   if (status === "running") return "running";
   if (status === "success") return "done";
-  return "failed";
+  return detail === "Interrupted" ? "interrupted" : "failed";
 }
 
 function TimelineSummaryItem({ item }: { readonly item: TimelineSummary }) {

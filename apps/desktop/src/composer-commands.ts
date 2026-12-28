@@ -6,7 +6,7 @@ import type {
   RuntimeSnapshot,
 } from "@alamelu-pi/session-driver/runtime-types";
 import type { ExtensionCommandCompatibilityRecord } from "./desktop-state";
-import { titleCase } from "./string-utils";
+import { joinDrafts, titleCase } from "./string-utils";
 
 export type ComposerSlashCommandKind =
   | "runtime"
@@ -83,7 +83,7 @@ const INCOMPLETE_COMMAND_MESSAGES: Readonly<Record<string, string>> = {
   "/model": "Choose a provider and model from the slash menu before sending /model.",
   "/name": "Add a thread title after /name.",
   "/scoped-models": "Open Enabled models from the slash menu or Settings.",
-  "/settings": "Open Settings from the slash menu or Cmd+,.",
+  "/settings": "Open Settings from the slash menu or the sidebar.",
   "/thinking": "Choose a reasoning level from the slash menu before sending /thinking.",
 } as const;
 
@@ -210,7 +210,20 @@ const HOST_ACTION_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
   },
 ] as const;
 
+/** What needs a thread to act on. */
+const SESSION_COMMAND_KINDS: ReadonlySet<string> = new Set<ComposerSlashCommandKind>(["tree", "status", "session", "reload", "compact", "name"]);
+
 export const THINKING_OPTIONS: readonly ComposerSlashOption[] = [
+  {
+    value: "off",
+    label: "Off",
+    description: "Answers without reasoning first",
+  },
+  {
+    value: "minimal",
+    label: "Minimal",
+    description: "Only a little reasoning",
+  },
   {
     value: "low",
     label: "Low",
@@ -231,7 +244,29 @@ export const THINKING_OPTIONS: readonly ComposerSlashOption[] = [
     label: "Extra High",
     description: "Extra high reasoning depth for complex problems",
   },
+  {
+    value: "max",
+    label: "Max",
+    description: "The most reasoning a model offers",
+  },
 ] as const;
+
+/** The levels of this model; all of them while pi hasn't said which it has. */
+export function thinkingOptionsFor(
+  runtime: RuntimeSnapshot | undefined,
+  provider: string | undefined,
+  modelId: string | undefined,
+): readonly ComposerSlashOption[] {
+  const levels = runtime?.models.find((model) => model.providerId === provider && model.modelId === modelId)?.thinkingLevels;
+  return levels ? THINKING_OPTIONS.filter((option) => levels.includes(option.value)) : THINKING_OPTIONS;
+}
+
+/** What a model with these levels uses when it is asked for this one. As pi does it: the next higher one it has, else the next lower. */
+export function usableThinkingLevel(offered: readonly ComposerSlashOption[], level: string | undefined): string | undefined {
+  const levels = THINKING_OPTIONS.map(({ value }) => value);
+  const usable = offered.find(({ value }) => levels.indexOf(value) >= levels.indexOf(level ?? "")) ?? offered.at(-1);
+  return level && (usable?.value ?? level);
+}
 
 export function buildSlashCommandSections(
   query: string,
@@ -241,6 +276,7 @@ export function buildSlashCommandSections(
   options: {
     readonly allowTreeCommand?: boolean;
     readonly allowCompactCommand?: boolean;
+    readonly allowSessionCommands?: boolean;
   } = {},
 ): readonly ComposerSlashCommandSection[] {
   const normalizedQuery = query.trim().toLowerCase();
@@ -265,11 +301,13 @@ export function buildSlashCommandSections(
     .filter((command) => matchesCommand(command, normalizedQuery));
   const allowTreeCommand = options.allowTreeCommand ?? true;
   const allowCompactCommand = options.allowCompactCommand ?? true;
+  const allowSessionCommands = options.allowSessionCommands ?? true;
   // Commands the active driver cannot run are hidden, never offered and then failed.
   const hostMatches = HOST_ACTION_SLASH_COMMANDS.filter(
     (command) =>
       (allowTreeCommand || command.kind !== "tree") &&
       (allowCompactCommand || command.kind !== "compact") &&
+      (allowSessionCommands || !SESSION_COMMAND_KINDS.has(command.kind)) &&
       matchesCommand(command, normalizedQuery),
   );
 
@@ -662,6 +700,40 @@ export function incompleteComposerCommandMessage(value: string): string | undefi
 
   const [command] = trimmed.split(/\s+/);
   return INCOMPLETE_COMMAND_MESSAGES[command as keyof typeof INCOMPLETE_COMMAND_MESSAGES];
+}
+
+/** A command of the app that holds no words of his: /model, /status, /compact alone. */
+function isBareCommand(value: string): boolean {
+  const parsed = parseComposerCommand(value);
+  if (parsed?.type === "name" || (parsed?.type === "compact" && parsed.customInstructions)) {
+    return false;
+  }
+  return Boolean(parsed ?? incompleteComposerCommandMessage(value));
+}
+
+/**
+ * A text that goes back into the box, before what is there, or one that leaves it. One he has changed meanwhile is his, and stays.
+ * A refused command without words of his is not worth disturbing new ones: it only goes into an empty box.
+ */
+export function changeDraft(draft: string, { text, taken }: { readonly text: string; readonly taken?: boolean }): string {
+  if (!taken) return draft.trim() && isBareCommand(text) ? draft : joinDrafts(text, draft);
+  if (draft === text) return "";
+  return draft.startsWith(`${text}\n\n`) ? draft.slice(text.length + 2) : draft;
+}
+
+/** Why this can't be a thread's first message: it is a command of the app itself, and pi would take it for a question. */
+export function firstMessageCommandError(value: string): string | undefined {
+  const message = incompleteComposerCommandMessage(value);
+  if (!parseComposerCommand(value) && !message) {
+    return undefined;
+  }
+  const [command = ""] = value.trim().split(/\s+/);
+  return isSessionCommand(command) ? `${command} is only available inside an existing session.` : message;
+}
+
+/** "/status" and the like, without anything after it. */
+export function isSessionCommand(command: string): boolean {
+  return SESSION_COMMAND_KINDS.has(command.slice(1));
 }
 
 export function isExactSlashCommand(query: string, command: ComposerSlashCommand): boolean {

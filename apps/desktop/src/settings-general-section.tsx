@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import type { ModelSettingsScopeMode } from "./desktop-state";
-import { SettingsGroup, SettingsInfoRow, SettingsRow } from "./settings-utils";
+import { isMac, SettingsGroup, SettingsInfoRow, SettingsRow } from "./settings-utils";
 
 interface SettingsGeneralSectionProps {
   readonly runtime?: RuntimeSnapshot;
@@ -23,6 +23,7 @@ export function SettingsGeneralSection({
   onToggleAutoCompaction,
 }: SettingsGeneralSectionProps) {
   const configuredCount = runtime?.providers.filter((p) => p.hasAuth).length ?? 0;
+  const mainKey = isMac() ? "Cmd" : "Ctrl";
   const [terminalShellDraft, setTerminalShellDraft] = useState(integratedTerminalShell);
 
   useEffect(() => {
@@ -102,10 +103,10 @@ export function SettingsGeneralSection({
       </SettingsGroup>
 
       <SettingsGroup title="Shortcuts">
-        <SettingsInfoRow label="New thread" value="Cmd+Shift+O" />
-        <SettingsInfoRow label="Open settings" value="Cmd+," />
-        <SettingsInfoRow label="Toggle terminal" value="Cmd+J" />
-        <SettingsInfoRow label="New terminal tab" value="Cmd+T" />
+        <SettingsInfoRow label="New thread" value={`${mainKey}+Shift+O`} />
+        <SettingsInfoRow label="Open settings" value={`${mainKey}+,`} />
+        <SettingsInfoRow label="Toggle terminal" value={`${mainKey}+J`} />
+        <SettingsInfoRow label="New terminal tab" value={`${mainKey}+T`} />
         <SettingsInfoRow label="Send message" value="Enter" />
         <SettingsInfoRow label="New line" value="Shift+Enter" />
       </SettingsGroup>

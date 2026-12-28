@@ -3,7 +3,7 @@ import type { RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import {
   buildModelOptions,
   MODEL_OPTIONS_EMPTY_TITLE,
-  THINKING_OPTIONS,
+  thinkingOptionsFor,
   type ComposerModelOption,
 } from "./composer-commands";
 
@@ -160,7 +160,7 @@ export function ModelSelector({
           ) : null}
         </span>
       ) : null}
-      {thinkingLevel ? (
+      {thinkingLevel || (provider && modelId) ? (
         <span className="model-selector__anchor">
           <button
             className="model-selector__badge"
@@ -168,7 +168,7 @@ export function ModelSelector({
             disabled={disabled}
             onClick={() => setOpen(open === "thinking" ? "none" : "thinking")}
           >
-            {thinkingLevel}
+            {thinkingLevel ?? "Thinking level"}
           </button>
           {open === "thinking" ? (
             <div
@@ -176,7 +176,7 @@ export function ModelSelector({
               onWheel={(event) => event.stopPropagation()}
             >
               <div className="model-selector__group-title">Thinking Level</div>
-              {THINKING_OPTIONS.map((option) => {
+              {thinkingOptionsFor(runtime, provider, modelId).map((option) => {
                 const isActive = option.value === thinkingLevel;
                 return (
                   <button

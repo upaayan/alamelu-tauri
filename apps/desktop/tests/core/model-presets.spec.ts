@@ -328,12 +328,12 @@ test("shows the thinking level pi has after a model or level is picked by hand, 
     await expect(chosen(page)).toHaveText(["second · second-1", "medium"]);
     await expect(message).toHaveValue("");
 
-    // This model can't think: pi keeps "off", whatever is picked.
+    // This model can't think, so nothing else is offered.
     await pickModel(/plain-1/);
     await expect(chosen(page)).toHaveText(["second · plain-1", "off"], { timeout: 15_000 });
-    await pickLevel(page, "off", "High");
-    await expect(page.getByTestId("transcript")).toContainText("Thinking set to off");
-    await expect(chosen(page)).toHaveText(["second · plain-1", "off"]);
+    await chosen(page).getByText("off", { exact: true }).click();
+    await expect(page.locator(".model-selector__dropdown .model-selector__item-label")).toHaveText(["Off"]);
+    await page.keyboard.press("Escape");
     expect(await app.pi()).toBe("second plain-1 off");
 
     // Typed while pi still takes its two seconds over a sent /model: the next message stays.

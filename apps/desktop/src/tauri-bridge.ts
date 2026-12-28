@@ -9,8 +9,10 @@ import type {
   CreateSessionInput,
   CreateWorktreeInput,
   NotificationPreferences,
+  ReadAttachments,
   RemoveWorktreeInput,
   StartThreadInput,
+  ThemeMode,
   WorkspaceSessionTarget,
 } from "./desktop-state";
 import {
@@ -20,6 +22,7 @@ import {
   type ProviderLoginResponse,
   type TerminalSize,
 } from "./ipc";
+import { openedFolder } from "./workspace-roots";
 
 interface BackendEvent {
   readonly channel: string;
@@ -27,6 +30,9 @@ interface BackendEvent {
 }
 
 type EventListener = (payload: unknown) => void;
+
+/** The mode he chose, not the colour it gives: "system" goes on following the system. */
+const THEME_MODE_KEY = "alamelu-pi:theme-mode";
 
 const listeners = new Map<string, Set<EventListener>>();
 let stopBackendEvents: UnlistenFn | undefined;
@@ -64,6 +70,9 @@ async function installEventRoutes(): Promise<void> {
 
 export async function installTauriBridge(): Promise<void> {
   await installEventRoutes();
+  const themeMode = window.localStorage.getItem(THEME_MODE_KEY) as ThemeMode | null;
+  if (themeMode) await invoke("native_set_theme_mode", { mode: themeMode });
+  document.documentElement.classList.toggle("dark", (await invoke<string>("native_get_resolved_theme")) === "dark");
 
   const api: PiDesktopApi = {
     platform: navigator.platform.toLowerCase().includes("mac") ? "darwin" : "linux",
@@ -85,10 +94,13 @@ export async function installTauriBridge(): Promise<void> {
         desktopIpc.addWorkspacePath,
         workspacePath,
       );
+      if (!openedFolder(state, workspacePath)) return state;
+      const opened = state.selectedWorkspaceId;
       if (state.activeView !== "new-thread") {
         state = await backend(desktopIpc.setActiveView, "new-thread");
       }
-      if (state.selectedWorkspaceId) publish(desktopIpc.workspacePicked, state.selectedWorkspaceId);
+      // He may have gone to another folder meanwhile.
+      if (opened && state.selectedWorkspaceId === opened) publish(desktopIpc.workspacePicked, opened);
       return state;
     },
     selectWorkspace: (workspaceId) => backend(desktopIpc.selectWorkspace, workspaceId),
@@ -111,17 +123,18 @@ export async function installTauriBridge(): Promise<void> {
     unarchiveSession: (target: WorkspaceSessionTarget) => backend(desktopIpc.unarchiveSession, target),
     createSession: (input: CreateSessionInput) => backend(desktopIpc.createSession, input),
     startThread: (input: StartThreadInput) => backend(desktopIpc.startThread, input),
-    cancelCurrentRun: () => backend(desktopIpc.cancelCurrentRun),
+    cancelCurrentRun: (target) => backend(desktopIpc.cancelCurrentRun, target),
     setActiveView: (view: AppView) => backend(desktopIpc.setActiveView, view),
     setSidebarCollapsed: (collapsed) => backend(desktopIpc.setSidebarCollapsed, collapsed),
     refreshRuntime: (workspaceId) => backend(desktopIpc.refreshRuntime, workspaceId),
     setModelSettingsScopeMode: (mode) => backend(desktopIpc.setModelSettingsScopeMode, mode),
-    setDefaultModel: (workspaceId, provider, modelId) =>
-      backend(desktopIpc.setDefaultModel, workspaceId, provider, modelId),
+    setDefaultModel: (workspaceId, provider, modelId, scope) =>
+      backend(desktopIpc.setDefaultModel, workspaceId, provider, modelId, scope),
     setDefaultThinkingLevel: (
       workspaceId,
       thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"],
-    ) => backend(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel),
+      scope,
+    ) => backend(desktopIpc.setDefaultThinkingLevel, workspaceId, thinkingLevel, scope),
     setSessionModel: (workspaceId, sessionId, provider, modelId, thinkingLevel) =>
       backend(desktopIpc.setSessionModel, workspaceId, sessionId, provider, modelId, thinkingLevel),
     continueWithModel: (workspaceId, sessionId, provider, modelId, thinkingLevel) =>
@@ -146,8 +159,8 @@ export async function installTauriBridge(): Promise<void> {
       backend(desktopIpc.setEnableSkillCommands, workspaceId, enabled),
     setAutoCompaction: (workspaceId, enabled) =>
       backend(desktopIpc.setAutoCompaction, workspaceId, enabled),
-    setScopedModelPatterns: (workspaceId, patterns) =>
-      backend(desktopIpc.setScopedModelPatterns, workspaceId, patterns),
+    setScopedModelPatterns: (workspaceId, patterns, scope) =>
+      backend(desktopIpc.setScopedModelPatterns, workspaceId, patterns, scope),
     setSkillEnabled: (workspaceId, filePath, enabled) =>
       backend(desktopIpc.setSkillEnabled, workspaceId, filePath, enabled),
     setExtensionEnabled: (workspaceId, filePath, enabled) =>
@@ -166,7 +179,7 @@ export async function installTauriBridge(): Promise<void> {
         desktopIpc.setEnableTransparency,
         enabled,
       );
-      await invoke("native_set_transparency", { enabled });
+      await invoke("native_set_transparency", { enabled: state.enableTransparency });
       return state;
     },
     ensureTerminalPanel: (workspaceId, terminalScopeId, size) =>
@@ -194,18 +207,14 @@ export async function installTauriBridge(): Promise<void> {
     openSystemNotificationSettings: () => invoke("native_open_notification_settings"),
     onNotificationPermissionStatusChanged: (listener) =>
       subscribe(desktopIpc.notificationPermissionStatusChanged, listener),
-    pickComposerAttachments: async () => {
-      const attachments = await invoke<ComposerAttachment[]>("native_pick_attachments");
-      if (attachments.length === 0) return backend(desktopIpc.stateRequest);
-      return backend(desktopIpc.addComposerAttachments, attachments);
-    },
+    pickComposerAttachments: () => invoke<ReadAttachments>("native_pick_attachments"),
     // WebKit's normal paste event carries image bytes; returning null here lets
     // the existing composer paste path consume them without a synchronous IPC.
     readClipboardImage: () => null,
-    addComposerAttachments: (attachments: readonly ComposerAttachment[]) =>
-      backend(desktopIpc.addComposerAttachments, attachments),
-    removeComposerAttachment: (attachmentId) =>
-      backend(desktopIpc.removeComposerAttachment, attachmentId),
+    addComposerAttachments: (attachments: readonly ComposerAttachment[], target) =>
+      backend(desktopIpc.addComposerAttachments, attachments, target),
+    removeComposerAttachment: (attachmentId, target) =>
+      backend(desktopIpc.removeComposerAttachment, attachmentId, target),
     editQueuedComposerMessage: (messageId, currentDraft) =>
       backend(desktopIpc.editQueuedComposerMessage, messageId, currentDraft),
     cancelQueuedComposerEdit: () => backend(desktopIpc.cancelQueuedComposerEdit),
@@ -213,9 +222,9 @@ export async function installTauriBridge(): Promise<void> {
       backend(desktopIpc.removeQueuedComposerMessage, messageId),
     steerQueuedComposerMessage: (messageId) =>
       backend(desktopIpc.steerQueuedComposerMessage, messageId),
-    updateComposerDraft: (composerDraft) =>
-      backend(desktopIpc.updateComposerDraft, composerDraft),
-    submitComposer: (text, options) => backend(desktopIpc.submitComposer, text, options),
+    updateComposerDraft: (composerDraft, target, seen) =>
+      backend(desktopIpc.updateComposerDraft, composerDraft, target, seen),
+    submitComposer: (text, options, target) => backend(desktopIpc.submitComposer, text, options, target),
     getSessionTree: (target: WorkspaceSessionTarget) =>
       backend(desktopIpc.getSessionTree, target),
     navigateSessionTree: (
@@ -232,7 +241,10 @@ export async function installTauriBridge(): Promise<void> {
     openExternal: (url) => invoke("native_open_external", { url }),
     getThemeMode: () => invoke("native_get_theme_mode"),
     getResolvedTheme: () => invoke("native_get_resolved_theme"),
-    setThemeMode: (mode) => invoke("native_set_theme_mode", { mode }),
+    setThemeMode: (mode) => {
+      window.localStorage.setItem(THEME_MODE_KEY, mode);
+      return invoke("native_set_theme_mode", { mode });
+    },
     onThemeChanged: (listener) => subscribe(desktopIpc.themeChanged, listener),
   };
 

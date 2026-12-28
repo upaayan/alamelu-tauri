@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder};
 use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
 use tauri::{Emitter, Manager, State, Theme, WebviewWindow, Window, WindowEvent};
 #[cfg(not(target_os = "macos"))]
@@ -27,7 +27,8 @@ use uuid::Uuid;
 type PendingResult = Result<Value, String>;
 
 struct Backend {
-    stdin: Arc<Mutex<ChildStdin>>,
+    /// Empty until the backend has been started.
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Mutex<Option<Child>>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<PendingResult>>>>,
     ready: Arc<AtomicBool>,
@@ -37,18 +38,30 @@ struct Backend {
 
 struct ThemeModeState(Mutex<String>);
 struct TransparencyState(AtomicBool);
+struct OpenFolderItem(MenuItem<tauri::Wry>);
 
 impl Backend {
+    fn new() -> Self {
+        Backend {
+            stdin: Arc::new(Mutex::new(None)),
+            child: Mutex::new(None),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            ready: Arc::new(AtomicBool::new(false)),
+            ready_notify: Arc::new(Notify::new()),
+            fatal: Arc::new(Mutex::new(None)),
+        }
+    }
+
     async fn wait_ready(&self) -> Result<(), String> {
+        // Taken before looking, so that a signal in between isn't missed.
+        let signal = self.ready_notify.notified();
         if self.ready.load(Ordering::Acquire) {
             return Ok(());
         }
         if let Some(error) = self.fatal.lock().expect("fatal mutex poisoned").clone() {
             return Err(error);
         }
-        tokio::time::timeout(Duration::from_secs(30), self.ready_notify.notified())
-            .await
-            .map_err(|_| "Alamelu Pi backend readiness timed out".to_string())?;
+        signal.await;
         if self.ready.load(Ordering::Acquire) {
             Ok(())
         } else {
@@ -70,6 +83,10 @@ impl Backend {
     }
 
     fn shutdown(&self) {
+        // Closed before the backend was started.
+        if self.child.lock().is_ok_and(|child| child.is_none()) {
+            return;
+        }
         let _ = self.send(&json!({ "type": "shutdown" }));
         // The backend waits up to 18 s for pi to save a login it is renewing (rpc-desktop-driver.ts).
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -104,11 +121,30 @@ impl Backend {
     }
 }
 
-fn write_backend_input(stdin: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), String> {
+fn write_backend_input(
+    stdin: &Arc<Mutex<Option<ChildStdin>>>,
+    value: &Value,
+) -> Result<(), String> {
     let mut stdin = stdin.lock().map_err(|_| "Backend input lock failed")?;
+    let stdin = stdin.as_mut().ok_or("Alamelu Pi is still starting")?;
     serde_json::to_writer(&mut *stdin, value).map_err(|error| error.to_string())?;
     stdin.write_all(b"\n").map_err(|error| error.to_string())?;
     stdin.flush().map_err(|error| error.to_string())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn notification_activated(app: &tauri::AppHandle, id: &str) {
+    show_main_window(app);
+    if let Some(backend) = app.try_state::<Backend>() {
+        let _ = backend.send(&json!({ "type": "notification-activated", "id": id }));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -146,16 +182,8 @@ extern "C" fn native_notification_activated(identifier: *const c_char) {
     let id = unsafe { CStr::from_ptr(identifier) }
         .to_string_lossy()
         .into_owned();
-    let Some(app) = NATIVE_NOTIFICATION_APP.get() else {
-        return;
-    };
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-    if let Some(backend) = app.try_state::<Backend>() {
-        let _ = backend.send(&json!({ "type": "notification-activated", "id": id }));
+    if let Some(app) = NATIVE_NOTIFICATION_APP.get() {
+        notification_activated(app, &id);
     }
 }
 
@@ -181,7 +209,28 @@ fn show_native_notification(id: &str, title: &str, body: &str) -> Result<(), Str
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+// The notification plugin forgets a notice once it is shown, so a click on it would reach nobody.
+#[cfg(windows)]
+fn show_native_notification(
+    app: &tauri::AppHandle,
+    id: &str,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    let clicked_app = app.clone();
+    let clicked_id = id.to_string();
+    tauri_winrt_notification::Toast::new(&app.config().identifier)
+        .title(title)
+        .text1(body)
+        .on_activated(move |_action| {
+            notification_activated(&clicked_app, &clicked_id);
+            Ok(())
+        })
+        .show()
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn show_native_notification(
     app: &tauri::AppHandle,
     _id: &str,
@@ -302,10 +351,15 @@ async fn backend_invoke(
             .remove(&id);
         return Err(error);
     }
-    tokio::time::timeout(Duration::from_secs(600), receiver)
-        .await
-        .map_err(|_| "Backend request timed out".to_string())?
-        .map_err(|_| "Backend response channel closed".to_string())?
+    // A sign-in waits for him for as long as he takes; Cancel ends it.
+    let response = if channel == "alamelu-pi:login-provider" {
+        receiver.await
+    } else {
+        tokio::time::timeout(Duration::from_secs(600), receiver)
+            .await
+            .map_err(|_| "Backend request timed out".to_string())?
+    };
+    response.map_err(|_| "Backend response channel closed".to_string())?
 }
 
 #[tauri::command]
@@ -316,19 +370,26 @@ fn native_pick_workspace() -> Option<String> {
 }
 
 #[tauri::command]
-fn native_pick_attachments() -> Result<Vec<Value>, String> {
-    let Some(paths) = rfd::FileDialog::new().pick_files() else {
-        return Ok(Vec::new());
-    };
-    paths.iter().map(attachment_from_path).collect()
+fn native_pick_attachments() -> Value {
+    attachments_from_paths(&rfd::FileDialog::new().pick_files().unwrap_or_default())
 }
 
 #[tauri::command]
-fn native_attachments_from_paths(paths: Vec<String>) -> Result<Vec<Value>, String> {
-    paths
-        .iter()
-        .map(|path| attachment_from_path(&PathBuf::from(path)))
-        .collect()
+fn native_attachments_from_paths(paths: Vec<PathBuf>) -> Value {
+    attachments_from_paths(&paths)
+}
+
+/// What can be attached, and a sentence for each file that can't.
+fn attachments_from_paths(paths: &[PathBuf]) -> Value {
+    let mut attachments = Vec::new();
+    let mut refused = Vec::new();
+    for path in paths {
+        match attachment_from_path(path) {
+            Ok(attachment) => attachments.push(attachment),
+            Err(reason) => refused.push(reason),
+        }
+    }
+    json!({ "attachments": attachments, "refused": refused })
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
@@ -365,20 +426,14 @@ fn native_read_clipboard_image() -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-fn native_read_clipboard_files() -> Result<Vec<Value>, String> {
+fn native_read_clipboard_files() -> Result<Value, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
     let paths = match clipboard.get().file_list() {
         Ok(paths) => paths,
-        Err(arboard::Error::ContentNotAvailable) => return Ok(Vec::new()),
+        Err(arboard::Error::ContentNotAvailable) => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
-    let mut attachments = Vec::new();
-    for path in paths {
-        if path.is_file() {
-            attachments.push(attachment_from_path(&path)?);
-        }
-    }
-    Ok(attachments)
+    Ok(attachments_from_paths(&paths))
 }
 
 fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
@@ -395,15 +450,16 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
 }
 
 fn attachment_from_path(path: &PathBuf) -> Result<Value, String> {
-    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.is_file() {
-        return Err(format!("Attachment is not a file: {}", path.display()));
-    }
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or("attachment")
         .to_string();
+    let unreadable = |error: std::io::Error| format!("{name} could not be read: {error}");
+    let metadata = fs::metadata(path).map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(format!("{name} is not a file."));
+    }
     let mime = mime_guess::from_path(path)
         .first_or_octet_stream()
         .to_string();
@@ -414,9 +470,9 @@ fn attachment_from_path(path: &PathBuf) -> Result<Value, String> {
     ) {
         const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
         if metadata.len() > MAX_IMAGE_BYTES {
-            return Err(format!("Image attachment is larger than 10 MB: {name}"));
+            return Err(format!("{name} is larger than 10 MB."));
         }
-        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let bytes = fs::read(path).map_err(unreadable)?;
         return Ok(json!({
             "id": id,
             "kind": "image",
@@ -705,7 +761,10 @@ fn default_shared_thread_data_dir(home: &Path) -> PathBuf {
         .join("Alamelu Pi")
 }
 
-fn start_backend(app: &tauri::AppHandle) -> Result<Backend, String> {
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn start_backend(app: &tauri::AppHandle, backend: &Backend) -> Result<(), String> {
     let resource_dir = app
         .path()
         .resource_dir()
@@ -767,6 +826,11 @@ fn start_backend(app: &tauri::AppHandle) -> Result<Backend, String> {
         );
     }
     #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(windows)]
     if is_wsl_executable(&pi) {
         command.env("PI_GUI_WSL", "1");
         if env::var_os("PI_CODING_AGENT_DIR").is_none() {
@@ -792,12 +856,10 @@ fn start_backend(app: &tauri::AppHandle) -> Result<Backend, String> {
             node.display()
         )
     })?;
-    let stdin = Arc::new(Mutex::new(
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| "Backend stdin is unavailable".to_string())?,
-    ));
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Backend stdin is unavailable".to_string())?;
     let stdout = child
         .stdout
         .take()
@@ -806,19 +868,23 @@ fn start_backend(app: &tauri::AppHandle) -> Result<Backend, String> {
         .stderr
         .take()
         .ok_or_else(|| "Backend stderr is unavailable".to_string())?;
-    let pending = Arc::new(Mutex::new(HashMap::new()));
-    let ready = Arc::new(AtomicBool::new(false));
-    let ready_notify = Arc::new(Notify::new());
-    let fatal = Arc::new(Mutex::new(None));
+    *backend
+        .stdin
+        .lock()
+        .map_err(|_| "Backend input lock failed")? = Some(stdin);
+    *backend
+        .child
+        .lock()
+        .map_err(|_| "Backend process lock failed")? = Some(child);
 
     read_backend_stdout(
         app.clone(),
         stdout,
-        stdin.clone(),
-        pending.clone(),
-        ready.clone(),
-        ready_notify.clone(),
-        fatal.clone(),
+        backend.stdin.clone(),
+        backend.pending.clone(),
+        backend.ready.clone(),
+        backend.ready_notify.clone(),
+        backend.fatal.clone(),
     );
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -826,20 +892,13 @@ fn start_backend(app: &tauri::AppHandle) -> Result<Backend, String> {
         }
     });
 
-    Ok(Backend {
-        stdin,
-        child: Mutex::new(Some(child)),
-        pending,
-        ready,
-        ready_notify,
-        fatal,
-    })
+    Ok(())
 }
 
 fn read_backend_stdout(
     app: tauri::AppHandle,
     stdout: std::process::ChildStdout,
-    stdin: Arc<Mutex<ChildStdin>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<PendingResult>>>>,
     ready: Arc<AtomicBool>,
     ready_notify: Arc<Notify>,
@@ -866,6 +925,10 @@ fn read_backend_stdout(
                     ready.store(true, Ordering::Release);
                     ready_notify.notify_waiters();
                     let _ = app.emit("alamelu-tauri://backend-ready", ());
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = handle.state::<OpenFolderItem>().0.set_enabled(true);
+                    });
                 }
                 Some("response") => {
                     let Some(id) = message.get("id").and_then(Value::as_str) else {
@@ -924,6 +987,11 @@ fn read_backend_stdout(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
+                    let url = message
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let app = app.clone();
                     let stdin = stdin.clone();
                     tauri::async_runtime::spawn(async move {
@@ -932,6 +1000,7 @@ fn read_backend_stdout(
                             "notification-request" => {
                                 native_request_notification(app.clone()).await
                             }
+                            "open-external" => native_open_external(url).map(|()| String::new()),
                             _ => Err(format!("Unsupported native request: {method}")),
                         };
                         let response = match result {
@@ -1007,8 +1076,10 @@ fn install_application_menu(app: &tauri::App) -> tauri::Result<()> {
         .separator()
         .quit()
         .build()?;
+    // Until the backend is ready nobody could take the folder.
     let open_folder = MenuItemBuilder::with_id("file.open-folder", "Open Folder…")
         .accelerator("CmdOrCtrl+O")
+        .enabled(false)
         .build(app)?;
     let file_menu = SubmenuBuilder::new(app, "File")
         .item(&open_folder)
@@ -1028,6 +1099,7 @@ fn install_application_menu(app: &tauri::App) -> tauri::Result<()> {
         .items(&[&app_menu, &file_menu, &edit_menu])
         .build()?;
     app.set_menu(menu)?;
+    app.manage(OpenFolderItem(open_folder));
     Ok(())
 }
 
@@ -1135,8 +1207,10 @@ fn is_wsl_executable(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn resolve_wsl_agent_dir(wsl: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::process::CommandExt;
     let output = Command::new(wsl)
         .args(["--exec", "sh", "-lc", "wslpath -w \"$HOME\""])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|error| format!("Could not query the WSL home directory: {error}"))?;
     if !output.status.success() {
@@ -1152,27 +1226,114 @@ fn resolve_wsl_agent_dir(wsl: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".pi").join("agent"))
 }
 
+/// Whether this start is the only one, and with it the only one to save the thread files. Windows keeps
+/// the name taken for as long as the process lives. While that one is closing, this one waits to follow it.
+#[cfg(windows)]
+fn is_first_start(identifier: &str) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_ABANDONED, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateMutexW, OpenMutexW, WaitForSingleObject, SYNCHRONIZATION_SYNCHRONIZE,
+    };
+    let name = wide(&format!("Local\\{identifier}-backend"));
+    let closing = wide(&format!("Local\\{identifier}-closing"));
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
+            return !mutex.is_null();
+        }
+        let closing = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, closing.as_ptr());
+        let mut patience = 0;
+        if !closing.is_null() {
+            // The sign must go with the app that gave it.
+            CloseHandle(closing);
+            // Longer than Backend::shutdown takes.
+            patience = 25_000;
+        }
+        matches!(
+            WaitForSingleObject(mutex, patience),
+            WAIT_OBJECT_0 | WAIT_ABANDONED
+        )
+    }
+}
+
+/// From here on another start waits for the end of this one.
+#[cfg(windows)]
+fn announce_closing(identifier: &str) {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name = wide(&format!("Local\\{identifier}-closing"));
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
+/// The hidden window through which the plugin reaches the first start; that one may still be about to make it.
+#[cfg(windows)]
+fn first_start_can_be_reached(identifier: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let class = wide(&format!("{identifier}-sic"));
+    let title = wide(&format!("{identifier}-siw"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if !unsafe { FindWindowW(class.as_ptr(), title.as_ptr()) }.is_null() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
 pub fn run() {
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let first_start = is_first_start(&context.config().identifier);
+    #[cfg(windows)]
+    if !first_start && !first_start_can_be_reached(&context.config().identifier) {
+        return;
+    }
+    let builder = tauri::Builder::default();
+    // First of all plugins: it brings the first start's window to the front and ends a second one.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _folder| {
+        show_main_window(app);
+    }));
+    let app = builder
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let backend = start_backend(&app.handle())?;
-            app.manage(backend);
+            app.manage(Backend::new());
             install_native_notification_activation(&app.handle());
             app.manage(ThemeModeState(Mutex::new("system".to_string())));
             app.manage(TransparencyState(AtomicBool::new(false)));
             install_application_menu(app)?;
-            if let (Some(window), Some(backend)) =
-                (app.get_webview_window("main"), app.try_state::<Backend>())
-            {
-                let _ = backend.send(&json!({
-                    "type": "window-state",
-                    "focused": window.is_focused().unwrap_or(false),
-                    "visible": window.is_visible().unwrap_or(false),
-                    "minimized": window.is_minimized().unwrap_or(false),
-                    "closed": false
-                }));
-            }
+            // Looking for Node and waking WSL can take long; the window is there meanwhile.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let backend = handle.state::<Backend>();
+                if let Err(error) = start_backend(&handle, &backend) {
+                    fail_backend(
+                        &backend.pending,
+                        &backend.fatal,
+                        &backend.ready_notify,
+                        error,
+                    );
+                    return;
+                }
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = backend.send(&json!({
+                        "type": "window-state",
+                        "focused": window.is_focused().unwrap_or(false),
+                        "visible": window.is_visible().unwrap_or(false),
+                        "minimized": window.is_minimized().unwrap_or(false),
+                        "closed": false
+                    }));
+                }
+            });
             Ok(())
         })
         .on_window_event(route_window_event)
@@ -1205,22 +1366,25 @@ pub fn run() {
             native_smoke_attachment,
             native_record_smoke
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Alamelu Pi Tauri");
+    // The first start went away just now, so the plugin found nobody.
+    #[cfg(windows)]
+    if !first_start {
+        return;
+    }
 
     app.run(|handle, event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
-            if let Some(window) = handle.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(handle);
         }
         if matches!(
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
+            #[cfg(windows)]
+            announce_closing(&handle.config().identifier);
             if let Some(backend) = handle.try_state::<Backend>() {
                 backend.shutdown();
             }
@@ -1304,6 +1468,93 @@ mod tests {
         assert_eq!(attachment["sizeBytes"], 5);
         assert_eq!(attachment["fsPath"], file.to_string_lossy().as_ref());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn attaches_the_files_that_fit_and_names_the_others() {
+        let root = env::temp_dir().join(format!("alamelu-tauri-attachments-{}", Uuid::new_v4()));
+        let folder = root.join("a folder");
+        fs::create_dir_all(&folder).unwrap();
+        let note = root.join("note.txt");
+        fs::write(&note, "hello").unwrap();
+        let photo = root.join("photo.png");
+        fs::File::create(&photo)
+            .unwrap()
+            .set_len(10 * 1024 * 1024 + 1)
+            .unwrap();
+        let answer = attachments_from_paths(&[photo, folder, root.join("gone.txt"), note]);
+        assert_eq!(answer["attachments"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["attachments"][0]["name"], "note.txt");
+        let refused = answer["refused"].as_array().unwrap();
+        assert_eq!(refused[0], "photo.png is larger than 10 MB.");
+        assert_eq!(refused[1], "a folder is not a file.");
+        assert!(refused[2]
+            .as_str()
+            .unwrap()
+            .starts_with("gone.txt could not be read: "));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn calls_wait_for_the_start_and_hear_why_it_failed() {
+        let wait = |start: fn(&Backend)| {
+            let backend = Arc::new(Backend::new());
+            assert!(backend.send(&json!({})).is_err());
+            let starting = backend.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                start(&starting);
+            });
+            tauri::async_runtime::block_on(backend.wait_ready())
+        };
+        assert_eq!(
+            wait(|backend| {
+                backend.ready.store(true, Ordering::Release);
+                backend.ready_notify.notify_waiters();
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            wait(|backend| fail_backend(
+                &backend.pending,
+                &backend.fatal,
+                &backend.ready_notify,
+                "Could not find node.".to_string()
+            )),
+            Err("Could not find node.".to_string())
+        );
+    }
+
+    #[test]
+    fn closing_during_the_start_waits_for_nothing() {
+        let before = Instant::now();
+        Backend::new().shutdown();
+        assert!(before.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_one_start_at_a_time_is_the_first_and_the_next_waits_for_its_end() {
+        let identifier = Uuid::new_v4().to_string();
+        let start = |identifier: String| std::thread::spawn(move || is_first_start(&identifier));
+        // Each thread stands for one start: Windows frees the name when the thread that took it ends.
+        let (say, said) = std::sync::mpsc::channel();
+        let (close, closed) = std::sync::mpsc::channel::<()>();
+        let name = identifier.clone();
+        let first = std::thread::spawn(move || {
+            say.send(is_first_start(&name)).unwrap();
+            closed.recv().unwrap();
+            announce_closing(&name);
+            say.send(true).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        assert!(said.recv().unwrap());
+        assert!(!start(identifier.clone()).join().unwrap());
+        assert!(start(Uuid::new_v4().to_string()).join().unwrap());
+        close.send(()).unwrap();
+        said.recv().unwrap();
+        assert!(start(identifier).join().unwrap());
+        first.join().unwrap();
     }
 
     #[cfg(target_os = "macos")]

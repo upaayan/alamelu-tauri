@@ -30,7 +30,11 @@ export interface WorkspaceMenuState {
   readonly startRename: (workspace: WorkspaceRecord) => void;
   readonly submitRename: (workspace: WorkspaceRecord) => void;
   readonly cancelRename: () => void;
+  /** Asks first: `workspaceToRemove` is the folder in question until he confirms or cancels. */
   readonly removeWorkspace: (workspace: WorkspaceRecord) => void;
+  readonly workspaceToRemove: WorkspaceRecord | null;
+  readonly confirmRemoveWorkspace: () => void;
+  readonly cancelRemoveWorkspace: () => void;
   readonly toggleArchived: (workspaceId: string, open: boolean) => void;
   readonly isWorkspaceCollapsed: (workspaceId: string) => boolean;
   readonly toggleWorkspaceCollapsed: (workspaceId: string) => void;
@@ -47,6 +51,7 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
   const [workspaceMenuId, setWorkspaceMenuId] = useState<string | null>(null);
   const [workspaceRenameId, setWorkspaceRenameId] = useState<string | null>(null);
   const [workspaceRenameDraft, setWorkspaceRenameDraft] = useState("");
+  const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceRecord | null>(null);
   const [expandedArchivedByWorkspace, setExpandedArchivedByWorkspace] = useState<Record<string, boolean>>({});
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   const [environmentMenuOpen, setEnvironmentMenuOpen] = useState(false);
@@ -86,6 +91,7 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
 
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
+        setWorkspaceToRemove(null);
         setWorkspaceMenuId(null);
         setWorkspaceRenameId(null);
         setEnvironmentMenuOpen(false);
@@ -134,14 +140,23 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
     setWorkspaceRenameDraft("");
   };
 
+  // window.confirm shows nothing in the Mac app's web view.
   const removeWorkspace = (workspace: WorkspaceRecord) => {
-    const confirmed = window.confirm(`Remove ${workspace.name} from Alamelu Pi? This will not delete any files.`);
     setWorkspaceMenuId(null);
     setWorkspaceRenameId(null);
-    if (!confirmed || !api) {
+    setWorkspaceToRemove(workspace);
+  };
+
+  const cancelRemoveWorkspace = () => {
+    setWorkspaceToRemove(null);
+  };
+
+  const confirmRemoveWorkspace = () => {
+    setWorkspaceToRemove(null);
+    if (!workspaceToRemove || !api) {
       return;
     }
-    void updateSnapshot(api, setSnapshot, () => api.removeWorkspace(workspace.id));
+    void updateSnapshot(api, setSnapshot, () => api.removeWorkspace(workspaceToRemove.id));
   };
 
   const toggleArchived = (workspaceId: string, open: boolean) => {
@@ -222,6 +237,9 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
     submitRename,
     cancelRename,
     removeWorkspace,
+    workspaceToRemove,
+    confirmRemoveWorkspace,
+    cancelRemoveWorkspace,
     toggleArchived,
     isWorkspaceCollapsed,
     toggleWorkspaceCollapsed,

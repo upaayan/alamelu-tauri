@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject, type RefCallback, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefCallback, type RefObject } from "react";
 import type { TranscriptMessage } from "./desktop-state";
 import { ThreadSearchBar } from "./thread-search";
 import { TimelineItem } from "./timeline-item";
+import { rowsToShow } from "./timeline-rows";
 
 const OVERSCAN_PX = 720;
 const ROW_GAP_PX = 14;
@@ -77,7 +78,7 @@ interface ConversationTimelineProps {
 }
 
 export function ConversationTimeline({
-  transcript,
+  transcript: savedRows,
   isTranscriptLoading,
   timelinePaneRef,
   timelinePaneElementRef,
@@ -91,6 +92,7 @@ export function ConversationTimeline({
   onViewFileInDiff,
   streamingMessageId,
 }: ConversationTimelineProps) {
+  const transcript = useMemo(() => rowsToShow(savedRows), [savedRows]);
   // Giant prose blocks and attachment-heavy rows routinely blow past the estimator,
   // so keep those transcripts on the exact DOM path instead of restoring to a fake bottom.
   const hasUnreliableVirtualizedHeights = transcript.some(

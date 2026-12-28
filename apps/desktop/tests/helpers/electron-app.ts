@@ -834,8 +834,9 @@ export async function pasteTinyPng(
   window: Page,
   fileName = "screenshot.png",
   composerTestId = "composer",
+  encodedPng = TINY_PNG_BASE64,
 ): Promise<void> {
-  await dispatchTinyPngPaste(window, fileName, composerTestId, "data-transfer");
+  await dispatchTinyPngPaste(window, fileName, composerTestId, "data-transfer", encodedPng);
 }
 
 export async function dragFilesOverComposer(
@@ -862,6 +863,7 @@ async function dispatchTinyPngPaste(
   fileName: string,
   composerTestId: string,
   mode: "files" | "data-transfer",
+  picture = TINY_PNG_BASE64,
 ): Promise<void> {
   await window.evaluate(({ encodedPng, name, testId, clipboardMode }) => {
     const composer = document.querySelector<HTMLTextAreaElement>(`[data-testid='${testId}']`);
@@ -892,7 +894,7 @@ async function dispatchTinyPngPaste(
 
     composer.focus();
     composer.dispatchEvent(event);
-  }, { encodedPng: TINY_PNG_BASE64, name: fileName, testId: composerTestId, clipboardMode: mode });
+  }, { encodedPng: picture, name: fileName, testId: composerTestId, clipboardMode: mode });
 }
 
 async function dispatchComposerDragEvent(

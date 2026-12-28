@@ -1,25 +1,12 @@
-import { sessionKey } from "@alamelu-pi/session-driver";
+import { sessionKey, type SessionRef } from "@alamelu-pi/session-driver";
 import type { CreateSessionInput, DesktopAppState, WorkspaceSessionTarget } from "../src/desktop-state";
 import { toSessionRef } from "./app-store-utils";
 import type { AppStoreInternals, RefreshStateOptions } from "./app-store-internals";
 import { NEW_THREAD_PLACEHOLDER_TITLE } from "./thread-title-constants";
 
-function fallbackSelectionAfterWorkspaceRemoval(
-  state: DesktopAppState,
-  removedWorkspaceId: string,
-): RefreshStateOptions {
-  const remaining = state.workspaces.filter((workspace) => workspace.id !== removedWorkspaceId);
-  const nextWorkspace = remaining[0];
-  return {
-    selectedWorkspaceId: nextWorkspace?.id,
-    selectedSessionId: nextWorkspace?.sessions[0]?.id,
-    composerDraft: "",
-    clearLastError: true,
-  };
-}
-
 export async function addWorkspace(store: AppStoreInternals, path: string): Promise<DesktopAppState> {
   await store.initialize();
+  const clicks = store.countThreadClick();
   const normalizedPath = path.trim();
   if (!normalizedPath) {
     return store.emit();
@@ -30,27 +17,23 @@ export async function addWorkspace(store: AppStoreInternals, path: string): Prom
   if (existing) {
     return syncWorkspace(store, existing.id, {
       selectedWorkspaceId: existing.id,
-      selectedSessionId: store.state.selectedSessionId,
+      clicks,
       clearLastError: true,
       refreshWorktrees: true,
     });
   }
 
   return store.withErrorHandling(async () => {
-    const synced = await store.driver.syncWorkspace(normalizedPath);
-    const firstSession = synced.sessions[0];
-    if (firstSession) {
-      await store.ensureSessionReady(firstSession.sessionRef);
-    }
-    if (hadNoWorkspaces) {
-      const snapshot = await store.driver.runtimeSupervisor.refreshRuntime(synced.workspace);
-      store.runtimeByWorkspace.set(synced.workspace.workspaceId, snapshot);
-    }
+    const { workspace } = await store.driver.syncWorkspace(normalizedPath);
+    const { runtimeSupervisor } = store.driver;
+    // Before the folder shows: without its models he stays where he is and reads why.
+    const snapshot = await (hadNoWorkspaces ? runtimeSupervisor.refreshRuntime(workspace) : runtimeSupervisor.getRuntimeSnapshot(workspace));
+    store.runtimeByWorkspace.set(workspace.workspaceId, snapshot);
 
     return store.refreshState({
-      selectedWorkspaceId: synced.workspace.workspaceId,
-      selectedSessionId: firstSession?.sessionRef.sessionId ?? "",
-      composerDraft: "",
+      selectedWorkspaceId: workspace.workspaceId,
+      selectedSessionId: "",
+      clicks,
       clearLastError: true,
       refreshWorktrees: true,
     });
@@ -70,11 +53,7 @@ export async function renameWorkspace(
 
   return store.withErrorHandling(async () => {
     await store.driver.renameWorkspace(workspaceId, nextName);
-    return store.refreshState({
-      selectedWorkspaceId: store.state.selectedWorkspaceId,
-      selectedSessionId: store.state.selectedSessionId,
-      clearLastError: true,
-    });
+    return store.refreshState({ clearLastError: true });
   });
 }
 
@@ -82,8 +61,14 @@ export async function removeWorkspace(store: AppStoreInternals, workspaceId: str
   await store.initialize();
 
   return store.withErrorHandling(async () => {
-    await store.driver.removeWorkspace(workspaceId);
-    return store.refreshState(fallbackSelectionAfterWorkspaceRemoval(store.state, workspaceId));
+    store.foldersBeingRemoved.add(workspaceId);
+    try {
+      await store.closeSessionsForWorkspace(workspaceId);
+      await store.driver.removeWorkspace(workspaceId);
+      return await store.refreshState({ clearLastError: true });
+    } finally {
+      store.foldersBeingRemoved.delete(workspaceId);
+    }
   });
 }
 
@@ -94,14 +79,9 @@ export async function selectWorkspace(store: AppStoreInternals, workspaceId: str
     return store.emit();
   }
 
-  const currentSessionRef = store.selectedSessionRef();
-  if (currentSessionRef && currentSessionRef.workspaceId !== workspaceId) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return syncWorkspace(store, workspaceId, {
     selectedWorkspaceId: workspaceId,
-    selectedSessionId: store.state.selectedWorkspaceId === workspaceId ? store.state.selectedSessionId : "",
+    clicks: store.countThreadClick(),
     clearLastError: true,
     refreshWorktrees: true,
     activeView: "threads",
@@ -109,30 +89,43 @@ export async function selectWorkspace(store: AppStoreInternals, workspaceId: str
 }
 
 export async function selectSession(store: AppStoreInternals, target: WorkspaceSessionTarget): Promise<DesktopAppState> {
-  await store.initialize();
-  const currentSessionRef = store.selectedSessionRef();
-  if (
-    currentSessionRef &&
-    (currentSessionRef.workspaceId !== target.workspaceId || currentSessionRef.sessionId !== target.sessionId)
-  ) {
-    await store.cancelPendingDialogsForSession(currentSessionRef);
-  }
-
   return store.selectSessionFast(target);
+}
+
+/**
+ * Something he does to a thread in the list. If it fails, the red line stays with that thread, and he reads it where he is, too,
+ * with the thread's name.
+ */
+async function changeInList(
+  store: AppStoreInternals,
+  target: WorkspaceSessionTarget,
+  change: (sessionRef: SessionRef) => Promise<void>,
+  after: () => RefreshStateOptions = () => ({}),
+): Promise<DesktopAppState> {
+  await store.initialize();
+  const sessionRef = toSessionRef(target);
+  store.clearPendingAutoTitle(sessionRef);
+  try {
+    await change(sessionRef);
+  } catch (error) {
+    const state = await store.withError(error, sessionRef, "list");
+    const headline = store.sessionState.sessionErrorsBySession.get(sessionKey(sessionRef))?.headline;
+    return state.lastError === headline ? state : store.withError(`"${store.sessionFromState(sessionRef)?.title}": ${headline}`);
+  }
+  store.clearSessionError(sessionRef, "list");
+  return store.withErrorHandling(() => store.refreshState({ clearLastError: true, ...after() }));
 }
 
 export async function archiveSession(
   store: AppStoreInternals,
   target: WorkspaceSessionTarget,
 ): Promise<DesktopAppState> {
-  await store.initialize();
-
-  return store.withErrorHandling(async () => {
-    const sessionRef = toSessionRef(target);
-    store.clearPendingAutoTitle(sessionRef);
-    await store.driver.archiveSession(sessionRef);
-    return store.refreshState(selectionAfterArchiving(store.state, target));
-  });
+  return changeInList(
+    store,
+    target,
+    (sessionRef) => store.driver.archiveSession(sessionRef),
+    () => selectionAfterArchiving(store.state, target),
+  );
 }
 
 export async function renameSession(
@@ -146,38 +139,20 @@ export async function renameSession(
     return store.withError("Thread name cannot be empty.");
   }
 
-  return store.withErrorHandling(async () => {
-    const sessionRef = toSessionRef(target);
-    store.clearPendingAutoTitle(sessionRef);
+  return changeInList(store, target, async (sessionRef) => {
     await store.ensureSessionReady(sessionRef);
     await store.driver.renameSession(sessionRef, nextTitle);
-    return store.refreshState({
-      selectedWorkspaceId: store.state.selectedWorkspaceId,
-      selectedSessionId: store.state.selectedSessionId,
-      clearLastError: true,
-      activeView: "threads",
-    });
   });
 }
 
 function selectionAfterArchiving(state: DesktopAppState, target: WorkspaceSessionTarget): RefreshStateOptions {
   if (state.selectedWorkspaceId !== target.workspaceId || state.selectedSessionId !== target.sessionId) {
-    return {
-      selectedWorkspaceId: state.selectedWorkspaceId,
-      selectedSessionId: state.selectedSessionId,
-      clearLastError: true,
-      activeView: "threads",
-    };
+    return {};
   }
 
   const targetWorkspace = state.workspaces.find((w) => w.id === target.workspaceId);
   if (!targetWorkspace) {
-    return {
-      selectedWorkspaceId: state.selectedWorkspaceId,
-      selectedSessionId: state.selectedSessionId,
-      clearLastError: true,
-      activeView: "threads",
-    };
+    return {};
   }
 
   const rootWorkspaceId =
@@ -203,8 +178,6 @@ function selectionAfterArchiving(state: DesktopAppState, target: WorkspaceSessio
   return {
     selectedWorkspaceId: next?.workspaceId ?? target.workspaceId,
     selectedSessionId: next?.session.id ?? "",
-    clearLastError: true,
-    activeView: "threads",
   };
 }
 
@@ -212,32 +185,26 @@ export async function unarchiveSession(
   store: AppStoreInternals,
   target: WorkspaceSessionTarget,
 ): Promise<DesktopAppState> {
-  await store.initialize();
-
-  return store.withErrorHandling(async () => {
-    const sessionRef = toSessionRef(target);
-    store.clearPendingAutoTitle(sessionRef);
-    await store.driver.unarchiveSession(sessionRef);
-    return store.refreshState({
-      selectedWorkspaceId: store.state.selectedWorkspaceId,
-      selectedSessionId:
-        store.state.selectedWorkspaceId === target.workspaceId && !store.state.selectedSessionId
-          ? target.sessionId
-          : store.state.selectedSessionId,
-      clearLastError: true,
-      activeView: "threads",
-    });
-  });
+  return changeInList(
+    store,
+    target,
+    (sessionRef) => store.driver.unarchiveSession(sessionRef),
+    () => {
+      const { selectedWorkspaceId, selectedSessionId } = store.state;
+      return selectedWorkspaceId === target.workspaceId && !selectedSessionId ? { selectedSessionId: target.sessionId } : {};
+    },
+  );
 }
 
 export async function createSession(store: AppStoreInternals, input: CreateSessionInput): Promise<DesktopAppState> {
   await store.initialize();
+  const clicks = store.clicksSoFar();
   const ws = store.workspaceRefFromState(input.workspaceId);
   if (!ws) {
     return store.withError(`Unknown workspace: ${input.workspaceId}`);
   }
 
-  return store.withErrorHandling(async () => {
+  return store.withErrorHandling(() => store.whileStarting(input.workspaceId, async () => {
     const createOptions = await store.buildCreateSessionOptions(input.workspaceId);
     const snapshot = await store.driver.createSession(ws, {
       ...createOptions,
@@ -247,19 +214,14 @@ export async function createSession(store: AppStoreInternals, input: CreateSessi
     store.sessionState.transcriptCache.set(key, []);
     store.sessionState.loadedTranscriptKeys.add(key);
     store.updateSessionConfig(snapshot.ref, snapshot.config);
-    store.state = {
-      ...store.state,
-      selectedWorkspaceId: snapshot.ref.workspaceId,
-      selectedSessionId: snapshot.ref.sessionId,
-    };
     return store.refreshState({
       selectedWorkspaceId: snapshot.ref.workspaceId,
       selectedSessionId: snapshot.ref.sessionId,
-      composerDraft: "",
+      clicks: store.showNewSession(snapshot.ref, clicks),
       clearLastError: true,
       activeView: "threads",
     });
-  });
+  }));
 }
 
 export async function syncCurrentWorkspace(store: AppStoreInternals): Promise<DesktopAppState> {
@@ -268,12 +230,7 @@ export async function syncCurrentWorkspace(store: AppStoreInternals): Promise<De
     return store.refreshState({ clearLastError: true, refreshWorktrees: true });
   }
 
-  return syncWorkspace(store, store.state.selectedWorkspaceId, {
-    selectedWorkspaceId: store.state.selectedWorkspaceId,
-    selectedSessionId: store.state.selectedSessionId,
-    clearLastError: true,
-    refreshWorktrees: true,
-  });
+  return syncWorkspace(store, store.state.selectedWorkspaceId, { clearLastError: true, refreshWorktrees: true });
 }
 
 export async function syncWorkspace(

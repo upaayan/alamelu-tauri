@@ -69,21 +69,24 @@ function renderTokens(tokens: HighlightLine): ReactNode {
   );
 }
 
-function parseDiff(diff: string): DiffLine[] {
-  const lines = diff.split("\n");
+export function parseDiff(diff: string): DiffLine[] {
+  const lines = diff.replace(/\n$/, "").split("\n");
+  if (!lines.some((line) => line.startsWith("@@"))) return parsePiDiff(lines);
   const result: DiffLine[] = [];
   let lineNumber = 0;
+  // The file names stand before the first @@ of a file; after it, "---" is a removed line that starts with "--".
+  let inHunk = false;
 
   for (const line of lines) {
     if (line.startsWith("@@")) {
       const match = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
       lineNumber = match ? parseInt(match[1] ?? "0", 10) : 0;
+      inHunk = true;
       result.push({ type: "header", content: line });
       continue;
     }
-    if (line.startsWith("---") || line.startsWith("+++")) {
-      continue;
-    }
+    if (line.startsWith("diff ")) inHunk = false;
+    if (!inHunk) continue;
     if (line.startsWith("+")) {
       result.push({ type: "added", content: line.slice(1), lineNumber });
       lineNumber += 1;
@@ -96,6 +99,16 @@ function parseDiff(diff: string): DiffLine[] {
   }
 
   return result;
+}
+
+/** pi's edits have no @@ lines: every line carries its own number, "-42 old text", and skipped ones stand as "    ...". */
+function parsePiDiff(lines: readonly string[]): DiffLine[] {
+  return lines.flatMap((line): DiffLine[] => {
+    const match = /^([ +-]) *(\d*) (.*)$/.exec(line);
+    if (!match) return [];
+    const [, sign, number, content = ""] = match;
+    return [{ type: sign === "+" ? "added" : sign === "-" ? "removed" : "context", content, ...(number ? { lineNumber: Number(number) } : {}) }];
+  });
 }
 
 export function extractDiffFromOutput(output: unknown): string | undefined {

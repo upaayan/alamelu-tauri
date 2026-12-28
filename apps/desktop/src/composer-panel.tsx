@@ -61,7 +61,7 @@ interface ComposerPanelProps {
   readonly lastErrorDetail?: string;
   readonly busy?: boolean;
   readonly presets: readonly ModelPreset[];
-  /** Nothing is sent now: a preset is being set in this thread, or pi is still opening it. */
+  /** Nothing is sent now: a model, a level or files for this thread are on their way, or pi is still opening it. */
   readonly sendingHeld: boolean;
   readonly onApplyPreset: (preset: ModelPreset) => void;
   readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
@@ -207,7 +207,7 @@ export function ComposerPanel({
                 <div className="composer__status">
                   <span className="composer__hint">
                     {isRunning
-                      ? "Enter to queue · Cmd+Enter to steer"
+                      ? `Enter to queue · ${window.piApp?.platform === "darwin" ? "Cmd" : "Ctrl"}+Enter to steer`
                       : "Enter to send · Shift+Enter for newline"}
                     {" · "}
                     <ModelSelector

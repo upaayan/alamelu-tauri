@@ -4,6 +4,7 @@ import type { DesktopAppState, ExtensionCommandCompatibilityRecord, SessionRecor
 import {
   buildModelOptions,
   isExactSlashCommand,
+  isSessionCommand,
   buildSlashCommandSections,
   flattenSlashSections,
   slashOptionEmptyState,
@@ -36,13 +37,13 @@ export function nextMenuIndex(current: number, delta: number, total: number): nu
 }
 
 function extractActiveSlashQuery(text: string): ActiveSlashQuery | undefined {
-  const match = /\/[^\s]*$/.exec(text);
-  if (!match || match.index < 0) {
+  // Only at the start of a word: "n/a" is no command.
+  const query = /(?:^|\s)(\/[^\s]*)$/.exec(text)?.[1];
+  if (!query) {
     return undefined;
   }
 
-  const query = match[0];
-  const start = match.index;
+  const start = text.length - query.length;
   const prefix = text.slice(0, start);
   return {
     query,
@@ -72,9 +73,16 @@ interface UseSlashMenuParams {
     setSnapshot: Dispatch<SetStateAction<DesktopAppState | null>>,
     action: () => Promise<DesktopAppState>,
   ) => Promise<DesktopAppState>;
+  /** The levels /thinking offers: those of the model in use. */
+  readonly thinkingOptions: readonly ComposerSlashOption[];
   readonly allowTreeCommand?: boolean;
   readonly allowCompactCommand?: boolean;
-  readonly immediateCommandMode?: "submit" | "prefill";
+  /** False in the new-thread box, where there is no session yet. */
+  readonly allowSessionCommands?: boolean;
+  /** Enter on a command such as /status sends it; without this it is only put into the box. */
+  readonly onSubmitCommand?: (command: string) => void;
+  /** Nothing is sent in this thread until the picked model or level has reached pi. */
+  readonly holdSending?: (change: Promise<DesktopAppState>) => Promise<DesktopAppState>;
   readonly onRunTreeCommand?: () => void;
   readonly onSelectModelOption?: (provider: string, modelId: string) => void;
   readonly onSelectThinkingOption?: (level: string) => void;
@@ -119,7 +127,9 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
     updateSnapshot,
     allowTreeCommand = true,
     allowCompactCommand = true,
-    immediateCommandMode = "submit",
+    allowSessionCommands = true,
+    onSubmitCommand,
+    holdSending = (change) => change,
     onRunTreeCommand,
     onSelectModelOption,
     onSelectThinkingOption,
@@ -139,23 +149,27 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       ? buildSlashCommandSections(slashQuery, selectedRuntime, sessionCommands, commandCompatibility, {
           allowTreeCommand,
           allowCompactCommand,
+          allowSessionCommands,
         })
       : [];
   const slashSuggestions = flattenSlashSections(slashSections);
   const exactSlashCommand = slashSuggestions.find((cmd) => isExactSlashCommand(slashQuery, cmd));
+  const suppressed = composerDraft === slashMenuSuppressedDraft;
   const activeSlashOptionCommand =
-    activeSlashFlow?.command ?? (exactSlashCommand?.submitMode === "pick-option" ? exactSlashCommand : undefined);
+    activeSlashFlow?.command ?? (exactSlashCommand?.submitMode === "pick-option" && !suppressed ? exactSlashCommand : undefined);
   const showSlashMenu =
     !isRunning &&
     Boolean(activeSlashQuery) &&
     !activeSlashOptionCommand &&
-    composerDraft !== slashMenuSuppressedDraft &&
+    !suppressed &&
     slashSuggestions.length > 0;
   const selectedSlashCommand = showSlashMenu ? slashSuggestions[slashIndex % slashSuggestions.length] : undefined;
   const slashOptions =
     activeSlashOptionCommand?.kind === "model"
       ? buildModelOptions(selectedModelRuntime)
-      : slashOptionsForCommand(activeSlashOptionCommand, selectedRuntime);
+      : activeSlashOptionCommand?.kind === "thinking"
+        ? params.thinkingOptions
+        : slashOptionsForCommand(activeSlashOptionCommand, selectedRuntime);
   const activeSlashOptionEmptyState = slashOptionEmptyState(
     activeSlashOptionCommand,
     activeSlashOptionCommand?.kind === "model"
@@ -276,15 +290,9 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
     }
 
     if (submitMode === "immediate") {
-      if (mode === "enter" && immediateCommandMode === "submit") {
-        if (!api) {
-          return;
-        }
+      if (mode === "enter" && onSubmitCommand) {
         resetSlashUi();
-        setComposerDraft(command.command);
-        void updateSnapshot(api, setSnapshot, () => api.submitComposer(command.command)).then((state) => {
-          setComposerDraft(state.composerDraft);
-        });
+        onSubmitCommand(command.command);
         return;
       }
 
@@ -307,7 +315,8 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       return;
     }
 
-    if (!activeSlashQuery?.isPrimary) {
+    // Without a query the command was picked from the list, which has emptied the box.
+    if (activeSlashQuery && !activeSlashQuery.isPrimary) {
       closeSlashOptionMenu();
       fillComposerFromSlash(`${activeSlashOptionCommand.command} ${option.value}`, { suppressMenu: true });
       return;
@@ -328,8 +337,10 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       if (!selectedWorkspace || !selectedSession || !api) {
         return;
       }
-      void updateSnapshot(api, setSnapshot, () =>
-        api.setSessionModel(selectedWorkspace.id, selectedSession.id, providerId, option.value),
+      void holdSending(
+        updateSnapshot(api, setSnapshot, () =>
+          api.setSessionModel(selectedWorkspace.id, selectedSession.id, providerId, option.value),
+        ),
       ).then(restoreRefusedCommand);
       return;
     }
@@ -344,11 +355,13 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       if (!selectedWorkspace || !selectedSession || !api) {
         return;
       }
-      void updateSnapshot(api, setSnapshot, () =>
-        api.setSessionThinkingLevel(
-          selectedWorkspace.id,
-          selectedSession.id,
-          option.value as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
+      void holdSending(
+        updateSnapshot(api, setSnapshot, () =>
+          api.setSessionThinkingLevel(
+            selectedWorkspace.id,
+            selectedSession.id,
+            option.value as NonNullable<RuntimeSnapshot["settings"]["defaultThinkingLevel"]>,
+          ),
         ),
       ).then(restoreRefusedCommand);
       return;
@@ -364,9 +377,7 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       if (!selectedWorkspace || !api) {
         return;
       }
-      void updateSnapshot(api, setSnapshot, () => api.loginProvider(selectedWorkspace.id, option.value)).then((state) => {
-        setComposerDraft(state.composerDraft);
-      });
+      void updateSnapshot(api, setSnapshot, () => api.loginProvider(selectedWorkspace.id, option.value));
       return;
     }
 
@@ -380,9 +391,7 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
       if (!selectedWorkspace || !api) {
         return;
       }
-      void updateSnapshot(api, setSnapshot, () => api.logoutProvider(selectedWorkspace.id, option.value)).then((state) => {
-        setComposerDraft(state.composerDraft);
-      });
+      void updateSnapshot(api, setSnapshot, () => api.logoutProvider(selectedWorkspace.id, option.value));
       return;
     }
 
@@ -391,9 +400,20 @@ export function useSlashMenu(params: UseSlashMenuParams): SlashMenuState {
   };
 
   const handleSlashKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    // Shift+Enter is a new line.
+    if (event.nativeEvent.isComposing || (event.key === "Enter" && event.shiftKey)) {
+      return false;
+    }
+
+    // The submit check says that this command needs a thread. Enter must not pick a skill whose name merely contains it.
+    if (event.key === "Enter" && !allowSessionCommands && !exactSlashCommand && isSessionCommand(slashQuery)) {
+      return false;
+    }
+
     if ((showSlashMenu || showSlashOptionMenu) && event.key === "Escape") {
       event.preventDefault();
-      resetSlashUi();
+      closeSlashOptionMenu();
+      setSlashMenuSuppressedDraft(composerDraft);
       return true;
     }
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { RuntimeSettingsSnapshot, RuntimeSnapshot } from "@alamelu-pi/session-driver/runtime-types";
 import {
   filterModels,
@@ -17,7 +17,7 @@ interface SettingsModelsSectionProps {
   readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetDefaultModel: (provider: string, modelId: string) => void;
   readonly onSetThinkingLevel: (thinkingLevel: RuntimeSettingsSnapshot["defaultThinkingLevel"]) => void;
-  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => void;
+  readonly onSetScopedModelPatterns: (patterns: readonly string[]) => Promise<unknown>;
 }
 
 export function SettingsModelsSection({
@@ -30,11 +30,14 @@ export function SettingsModelsSection({
 }: SettingsModelsSectionProps) {
   const [modelQuery, setModelQuery] = useState("");
   const [scopedQuery, setScopedQuery] = useState("");
+  /** The ticks as he left them, until the last of them is saved: the next one may come before the store has shown this one. */
+  const [unsavedPatterns, setUnsavedPatterns] = useState<readonly string[]>();
+  const lastSaveRef = useRef<Promise<void>>(undefined);
 
   const models = runtime?.models ?? [];
   const availableModels = models.filter((m) => m.available);
 
-  const enabledPatterns = runtime?.settings.enabledModelPatterns ?? [];
+  const enabledPatterns = unsavedPatterns ?? runtime?.settings.enabledModelPatterns ?? [];
   const allImplicitlyEnabled = enabledPatterns.length === 0;
 
   const activeScopedPatterns = allImplicitlyEnabled
@@ -63,7 +66,13 @@ export function SettingsModelsSection({
       ? [...activeScopedPatterns, pattern]
       : activeScopedPatterns.filter((entry) => entry !== pattern);
     if (newPatterns.length === 0) return;
-    onSetScopedModelPatterns(newPatterns);
+    setUnsavedPatterns(newPatterns);
+    const save: Promise<void> = onSetScopedModelPatterns(newPatterns)
+      .catch(() => undefined)
+      .then(() => {
+        if (lastSaveRef.current === save) setUnsavedPatterns(undefined);
+      });
+    lastSaveRef.current = save;
   };
 
   return (
