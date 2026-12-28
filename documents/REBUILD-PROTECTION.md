@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, both machines from commit `bce045e`, pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, the Mac from commit `9201146`, the Windows laptop still from `bce045e` (Windows was updating itself; `9201146` follows), pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,
@@ -296,6 +296,16 @@ Commit `bce045e`. After a used-up limit, a failed login or a model at capacity, 
 
 Criteria, plan, audit and results: `documents/plan-audit-implementation/continue_after_failure_{criteria,plan,audit,implementation}.md` and `thinking_level_shown_criteria.md`. For Sudhir: the part "Continue with another model" in
 `documents/provider_login_guide.html`.
+
+## Release 2026-12-28 (evening) — two small old faults; still pi 1.9.0 + stock adapter 0.5.3
+
+Commit `9201146`. What to keep in mind when changing or upgrading:
+
+- **One pi per thread, also while it is being opened.** `openSession` in the driver and `openThread` in `app-store.ts` give everyone who asks meanwhile the same opening. Until pi has the thread, it is in `openingSessions` and the window keeps Send off there. Every new way to open a
+  thread must go through them, or a second pi replaces the first and a message comes back unsent.
+- **A typed `/model` or `/thinking` that pi refuses is put back by the store** (`runTypedChange`), not by the window: the window's own save would wipe the red line with the reason.
+
+Criteria, plan, audit and results: `documents/plan-audit-implementation/two_small_faults_{criteria,audit,implementation}.md`.
 
 ## Connection, copies and cleanup
 

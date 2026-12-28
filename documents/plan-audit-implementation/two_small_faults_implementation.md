@@ -38,3 +38,19 @@ Once on the final code (28 Dec, 18:54 to 19:00):
 | `pnpm run typecheck` | clean |
 
 Backend of this build: `f30c7a70dcf7…`.
+
+## Installation (28 Dec 2026)
+
+Commit `9201146` on `main`, pushed 18:59.
+
+| | Mac, 19:00 | Windows + WSL |
+| --- | --- | --- |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | waiting: Windows is updating itself; Sudhir says when it is done |
+| Backend `main.cjs` | `f30c7a70dcf76b17...1e6eba876`, same as the tested build | |
+| Signature | valid, checked with `codesign --verify --deep --strict` | |
+| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | |
+| Login, settings and model files, before and after | `22396f495357`, `46bd4b7409c0`, `3ffed7b94fd4`: same | |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-two-faults-20261228` | |
+| The new app opened on a thread he already had | thread, model line and usage line there, Send on, one pi process | |
+
+The app was closed before, was opened in the background for the look, and was closed normally; all its processes ended. Nothing was typed or sent.

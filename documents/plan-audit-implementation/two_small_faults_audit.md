@@ -134,3 +134,15 @@ Verdict: PASS
 
 State: `two_small_faults_check_1.json` (criteria 1 to 3; installation and records follow the commit). Model `liquid/d1-ultra-20261015`, call `gen-dec-1798464549-VajE1K27V5FcOnFwWaJq`, cost $0.00011.
 Criteria not met 0.03, scope breached 0.05, scope missing 0.05. No flag. Next: commit, build, install.
+
+## Deployment Verification Audit Round 1 (Mac)
+
+No findings. I verified that remote `main` points to `9201146`. All 12 changed files belong to the two fixes, their tests and their records.
+
+The installed backend’s SHA-256 matches the local build and the installation record (`f30c7a70dcf76b17…1e6eba876`). The signature passed `codesign --verify --deep --strict`. The copy ending in `.before-two-faults-20261228` has the previous backend (`59b895041e3a…`).
+
+The before and after marks are identical. They confirm 274 threads, 5 archived, 12 folders and unchanged hashes for the thread list, login, settings and models. I used the recorded window check and left the app closed.
+
+The installation table, rebuild checklist and memory card `mem_fa2a4ea01403` agree on the Mac release and the pending Windows update. All 32 Mac kit files match their manifest hashes and repository copies. The installation and checklist edits await the records commit. Windows verification follows in round 2.
+
+Verdict: PASS
