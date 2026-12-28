@@ -429,3 +429,105 @@ test("a message that waits for the thread to be compacted ends the offer too", a
     app.close();
   }
 });
+
+test("a thread clicked while the app is still opening it gets one pi, and a message sent at once arrives once", async () => {
+  test.setTimeout(120_000);
+  const starts = join(await makeUserDataDir(), "starts.txt");
+  const app = await setUp("clicked-twice-workspace", {
+    // Notes every pi that opens a thread, and lets it take its time.
+    extension: `import { appendFileSync } from "node:fs";
+      export default (pi) => pi.on("session_start", async (_event, ctx) => {
+        appendFileSync(${JSON.stringify(starts)}, ctx.sessionManager.getSessionId() + "\\n");
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+      });`,
+  });
+  const harness = await app.launch();
+  try {
+    const page = await harness.firstWindow();
+    const thread = await page.evaluate(async () => {
+      const { piApp } = window as unknown as { piApp: PiDesktopApi };
+      const { selectedWorkspaceId: workspaceId, selectedSessionId: sessionId } = await piApp.getState();
+      void piApp.selectSession({ workspaceId, sessionId });
+      setTimeout(() => void piApp.selectSession({ workspaceId, sessionId }), 300);
+      return sessionId;
+    });
+    expect(thread).not.toBe("");
+    await box(page).fill("Hello");
+    await expect.poll(async () => (await getDesktopState(page)).runtimeByWorkspace).not.toEqual({});
+    // Until pi has the thread, the message is safe in the box.
+    expect((await getDesktopState(page)).openingSessions).toHaveLength(1);
+    await expect(page.getByTestId("send")).toBeDisabled();
+    await box(page).press("Enter");
+    await expect(box(page)).toHaveValue("Hello");
+    await send(page, "Hello");
+    await expect(page.getByTestId("transcript")).toContainText("Done.", { timeout: 20_000 });
+    await page.waitForTimeout(1_500);
+    expect(app.requests).toHaveLength(1);
+    await expect(box(page)).toHaveValue("");
+    await expect(page.locator(".timeline-item--user", { hasText: "Hello" })).toHaveCount(1);
+    expect((await readFile(starts, "utf8")).split("\n").filter((id) => id === thread)).toHaveLength(1);
+  } finally {
+    await harness.close();
+    app.close();
+  }
+});
+
+test("a refused /model comes back whole, only into its own thread and an empty box", async () => {
+  test.setTimeout(120_000);
+  const app = await setUp("refused-command-workspace", {
+    extension: `import { AgentSession } from "@earendil-works/pi-coding-agent";
+      export default () => {
+        const set = AgentSession.prototype.setModel;
+        AgentSession.prototype.setModel = async function (model, options) {
+          if (model.id !== "big-1") return set.call(this, model, options);
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          throw new Error("The test refuses this model");
+        };
+      };`,
+  });
+  const harness = await app.launch();
+  try {
+    const page = await harness.firstWindow();
+    await open(page, "Failing thread");
+    const banner = page.getByTestId("composer-error-banner");
+    const saved = async () => (await getDesktopState(page)).composerDraft;
+    const command = async (text: string) => {
+      await box(page).fill(text);
+      await page.getByTestId("send").click();
+    };
+    // Refused at once, with only the first piece saved.
+    await box(page).fill("/model");
+    await expect.poll(saved).toBe("/model");
+    await command("/model cursor:nothing-1");
+    await expect(box(page)).toHaveValue("/model cursor:nothing-1");
+    // The reason stays with it.
+    await page.waitForTimeout(700);
+    await expect(banner).toContainText("Model not found: cursor/nothing-1");
+    // Refused later, when the emptied box is saved.
+    await command("/model cursor:big-1");
+    await expect.poll(saved).toBe("");
+    await expect(banner).toContainText("The test refuses this model");
+    await expect(box(page)).toHaveValue("/model cursor:big-1");
+    await page.waitForTimeout(700);
+    await expect(banner).toContainText("The test refuses this model");
+    // He has typed on, or gone to another thread.
+    await box(page).fill("My question");
+    await expect.poll(saved).toBe("My question");
+    await command("/model cursor:big-1");
+    await box(page).fill("My question");
+    await page.waitForTimeout(2_000);
+    await expect(box(page)).toHaveValue("My question");
+    expect(await saved()).toBe("My question");
+    await command(" /model cursor:big-1");
+    await open(page, "Other thread");
+    await page.waitForTimeout(2_000);
+    await expect(box(page)).toHaveValue("");
+    await expect(banner).toHaveCount(0);
+    await open(page, "Failing thread");
+    await expect(box(page)).toHaveValue(" /model cursor:big-1");
+    expect(app.requests).toEqual([]);
+  } finally {
+    await harness.close();
+    app.close();
+  }
+});

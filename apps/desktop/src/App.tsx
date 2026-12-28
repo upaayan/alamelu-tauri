@@ -77,7 +77,8 @@ function useDesktopAppState() {
       if (!active) {
         return;
       }
-      setSnapshot(state);
+      // A state that came meanwhile is newer.
+      setSnapshot((current) => current ?? state);
       setSelectedTranscript(transcript);
     });
 
@@ -565,6 +566,8 @@ export default function App() {
     compactingSince ? "Compacting conversation" : "Working",
   );
   const selectedSessionKey = selectedWorkspace && selectedSession ? `${selectedWorkspace.id}:${selectedSession.id}` : "";
+  // Half a preset would send a message with the wrong model or level, and a thread pi is still opening can't take one. It stays in the box.
+  const sendingHeld = applyingPresetTo === selectedSessionKey || Boolean(snapshot?.openingSessions.includes(selectedSessionKey));
   const isTerminalVisibleForSelectedThread = Boolean(selectedSessionKey) && openTerminalSessionKey === selectedSessionKey;
   const isTerminalTakeoverForSelectedThread = Boolean(selectedSessionKey) && takeoverTerminalSessionKey === selectedSessionKey;
   const activeTranscript =
@@ -1627,8 +1630,7 @@ export default function App() {
     if (!hasComposerInput) {
       return;
     }
-    // Half a preset would send this message with the wrong model or level.
-    if (selectedSessionModelOnboarding.requiresModelSelection || applyingPresetTo === selectedSessionKey) {
+    if (selectedSessionModelOnboarding.requiresModelSelection || sendingHeld) {
       return;
     }
 
@@ -2655,7 +2657,7 @@ export default function App() {
               }}
               busy={switchingModel}
               presets={snapshot.modelPresets}
-              applyingPreset={applyingPresetTo === selectedSessionKey}
+              sendingHeld={sendingHeld}
               onApplyPreset={(preset) => handleSetSessionModel(preset.provider, preset.modelId, preset.thinkingLevel)}
               onSetPresets={handleSetModelPresets}
               onSetModel={handleSetSessionModel}

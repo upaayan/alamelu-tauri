@@ -1,0 +1,40 @@
+# Two small old faults: implementation
+
+Criteria and plan: `two_small_faults_criteria.md` (agreed by builder and critic, approved in advance by Sudhir). Built 28 Dec 2026, evening, on top of `5412039`.
+
+## What was built
+
+- `pi-rpc-driver.ts`: `openSession` keeps the opening that is under way per thread and gives it to everyone who asks meanwhile; it is forgotten when it ends, well or badly. The rest of the old `openSession` is now `startSession`, unchanged.
+- `app-store.ts`, `openThread` (taken out of `ensureSessionReady`): the store, too, has one opening per thread, from reading the transcript to the subscription; whoever asks meanwhile gets the same one. Its threads are in the state as `openingSessions` until it ends, well or badly. A selected thread that isn't open yet is entered there before it shows.
+- `App.tsx`, `composer-panel.tsx`: Send and Enter are held in such a thread, with the switch presets already used (`applyingPreset`, now `sendingHeld`). At the start of the window a state that came meanwhile is no longer replaced by the older first one.
+- `app-store-composer.ts`, `runTypedChange` (in place of `dropSavedCommand`): both typed commands go through it. The saved copy goes when the command is sent. If pi refuses, the whole command, as he typed it, is saved again unless there is newer text, and the window puts it back into an empty box. The reason goes to that thread
+  (`withError` with its thread).
+
+Different from the first plan: see the notes in the plan.
+
+## Before the fix (today's code, new tests)
+
+| Test | Result |
+| --- | --- |
+| Driver: three requests for one thread at once | failed: three pi copies |
+| Window: the thread clicked again while it is being opened, a message sent at once | failed: "Hello" never arrives, the thread is resumed twice |
+| Window: `/model cursor:nothing-1` with only "/model" saved | failed: "/model" comes back |
+
+## Verification Round 1
+
+| Criterion | Evidence |
+| --- | --- |
+| 1 One pi per thread | Driver test: three requests at once start one pi and get the same thread; if it fails, all three hear "pi did not start", and the next try starts one more. Window test, real pi that takes two seconds to open: the thread is asked for twice more; "Hello" is typed and Enter pressed while pi is still opening it: it stays in the box and Send is off. When Send is on, it goes out: one pi for that thread, one request at the server, one "Hello" on the screen, the box empty |
+| 2 Refused command | Window test: refused at once with only "/model" saved, and refused after 1.5 s with the emptied box saved: both times the whole command is in the box and the red line with pi's reason stays. "My question" typed meanwhile stays, in the box and saved, also when the same words had been saved before the command. Sent with a space in front and left for another thread: no text and no red line there; back in the first one the command is in the box, space included |
+
+Once on the final code (28 Dec, 18:54 to 19:00):
+
+| Check | Result |
+| --- | --- |
+| Core window tests, whole set in three parts | 98 passed, 9 skipped, 0 failed |
+| Driver tests | 95 passed |
+| Unit tests | 99 passed |
+| `pnpm run check:tauri` | exit 0, Rust 8 passed |
+| `pnpm run typecheck` | clean |
+
+Backend of this build: `f30c7a70dcf7…`.

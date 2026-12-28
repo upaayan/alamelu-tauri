@@ -176,6 +176,8 @@ export interface DesktopAppState {
   readonly sessionUsageBySession: Readonly<Record<string, SessionUsage>>;
   /** Threads whose last run failed for a reason another model could get around. Never stored. */
   readonly failedRunBySession: Readonly<Record<string, FailedRun>>;
+  /** Threads pi is still opening: a message can't reach it yet, so it stays in the box. */
+  readonly openingSessions: readonly string[];
   readonly sessionExtensionUiBySession: Readonly<Record<string, SessionExtensionUiStateRecord>>;
   readonly extensionCommandCompatibilityByWorkspace: Readonly<Record<string, readonly ExtensionCommandCompatibilityRecord[]>>;
   readonly notificationPreferences: NotificationPreferences;
@@ -230,6 +232,7 @@ export function createEmptyDesktopAppState(): DesktopAppState {
     sessionCommandsBySession: {},
     sessionUsageBySession: {},
     failedRunBySession: {},
+    openingSessions: [],
     sessionExtensionUiBySession: {},
     extensionCommandCompatibilityByWorkspace: {},
     notificationPreferences: {

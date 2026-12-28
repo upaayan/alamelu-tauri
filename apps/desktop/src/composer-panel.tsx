@@ -61,8 +61,8 @@ interface ComposerPanelProps {
   readonly lastErrorDetail?: string;
   readonly busy?: boolean;
   readonly presets: readonly ModelPreset[];
-  /** A preset is being set in this thread; nothing is sent until model and level are both there. */
-  readonly applyingPreset: boolean;
+  /** Nothing is sent now: a preset is being set in this thread, or pi is still opening it. */
+  readonly sendingHeld: boolean;
   readonly onApplyPreset: (preset: ModelPreset) => void;
   readonly onSetPresets: (presets: readonly ModelPreset[]) => void;
   readonly onSetModel: (provider: string, modelId: string) => void;
@@ -123,7 +123,7 @@ export function ComposerPanel({
   lastErrorDetail,
   busy,
   presets,
-  applyingPreset,
+  sendingHeld,
   onApplyPreset,
   onSetPresets,
   onSetModel,
@@ -263,7 +263,7 @@ export function ComposerPanel({
                     type="button"
                     disabled={
                       !primaryActionIsStop &&
-                      ((!composerDraft.trim() && attachments.length === 0) || modelOnboarding.requiresModelSelection || applyingPreset)
+                      ((!composerDraft.trim() && attachments.length === 0) || modelOnboarding.requiresModelSelection || sendingHeld)
                     }
                     onClick={onSubmit}
                   >

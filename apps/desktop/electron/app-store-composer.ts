@@ -293,7 +293,7 @@ export async function submitComposer(
   if (text.startsWith("/") && !runtimeSlashCommand) {
     // A host command that throws must surface in the banner, not vanish silently.
     try {
-      const handled = await runComposerCommand(store, sessionRef, text);
+      const handled = await runComposerCommand(store, sessionRef, textInput);
       if (handled) {
         return handled;
       }
@@ -713,13 +713,26 @@ function sameSession(left: SessionRef | undefined, right: SessionRef): boolean {
   return left?.workspaceId === right.workspaceId && left.sessionId === right.sessionId;
 }
 
-/** Sending /model or /thinking has emptied the box. Its saved copy goes too; what he has typed since then stays. */
-function dropSavedCommand(store: AppStoreInternals, sessionRef: SessionRef, commandText: string): void {
-  const drafts = store.sessionState.composerDraftsBySession;
+/**
+ * A sent /model or /thinking; `change` gives the line for the thread. Sending has emptied the box, so the saved copy goes too. If pi refuses,
+ * the whole command comes back, unless he has typed something since then.
+ */
+async function runTypedChange(store: AppStoreInternals, sessionRef: SessionRef, typed: string, change: () => Promise<string>): Promise<DesktopAppState> {
   const key = sessionKey(sessionRef);
-  if (drafts.get(key)?.trim() !== commandText) return;
-  drafts.delete(key);
-  if (sameSession(store.selectedSessionRef(), sessionRef)) store.state = { ...store.state, composerDraft: "" };
+  const drafts = store.sessionState.composerDraftsBySession;
+  const saveDraft = (text: string) => {
+    if (text) drafts.set(key, text);
+    else drafts.delete(key);
+    if (sameSession(store.selectedSessionRef(), sessionRef)) store.state = { ...store.state, composerDraft: text };
+  };
+  saveDraft("");
+  try {
+    const label = await changeByHand(store, key, change);
+    return finishComposerCommand(store, sessionRef, key, label, true);
+  } catch (error) {
+    if (!drafts.get(key)) saveDraft(typed);
+    return store.withError(error, sessionRef);
+  }
 }
 
 async function runComposerCommand(
@@ -739,20 +752,18 @@ async function runComposerCommand(
   const key = sessionKey(sessionRef);
 
   if (parsed.type === "model") {
-    return changeByHand(store, key, async () => {
+    return runTypedChange(store, sessionRef, commandText, async () => {
       const switched = await store.driver.setSessionModel(sessionRef, { provider: parsed.provider, modelId: parsed.modelId });
       store.sessionState.failedRunBySession.delete(key);
       const config = takeUpConfig(store, sessionRef, switched);
-      dropSavedCommand(store, sessionRef, commandText);
-      return finishComposerCommand(store, sessionRef, key, `Model set to ${config.provider}:${config.modelId}`, true);
+      return `Model set to ${config.provider}:${config.modelId}`;
     });
   }
 
   if (parsed.type === "thinking") {
-    return changeByHand(store, key, async () => {
+    return runTypedChange(store, sessionRef, commandText, async () => {
       const config = takeUpConfig(store, sessionRef, await store.driver.setSessionThinkingLevel(sessionRef, parsed.thinkingLevel));
-      dropSavedCommand(store, sessionRef, commandText);
-      return finishComposerCommand(store, sessionRef, key, `Thinking set to ${config.thinkingLevel}`, true);
+      return `Thinking set to ${config.thinkingLevel}`;
     });
   }
 

@@ -159,6 +159,7 @@ export class DesktopAppStore implements AppStoreInternals {
   readonly pendingRuntimeCommandsBySession = new Map<string, PendingRuntimeCommandExecution>();
   private readonly reportedCompatibilityIssuesBySession = new Map<string, Set<string>>();
   private readonly usageRefreshes = new Map<string, "running" | "again">();
+  private readonly openings = new Map<string, Promise<SessionSnapshot | undefined>>();
   private readonly initialWorkspacePaths: readonly string[];
   private readonly enableNoRepositoryWorkspace: boolean;
   private readonly getWindow: () => BrowserWindow | null;
@@ -336,6 +337,8 @@ export class DesktopAppStore implements AppStoreInternals {
 
     return this.withErrorHandling(async () => {
       const selectionEpoch = ++this.selectionEpoch;
+      // Before the thread shows, so that Send is off from its first moment. A failure is dealt with below, where the same opening is awaited.
+      if (!this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))) this.openThread(sessionRef).catch(() => undefined);
       this.applyFastSessionSelection(sessionRef);
       try {
         await this.hydrateSelectedSessionAfterSelection(sessionRef, selectionEpoch);
@@ -1189,15 +1192,38 @@ export class DesktopAppStore implements AppStoreInternals {
   }
 
   async ensureSessionReady(sessionRef: SessionRef): Promise<SessionSnapshot | undefined> {
-    await this.ensureTranscriptLoaded(sessionRef);
-    let snapshot: SessionSnapshot | undefined;
-    if (!this.sessionState.sessionSubscriptions.has(sessionKey(sessionRef))) {
-      snapshot = await this.driver.openSession(sessionRef);
-      this.updateSessionConfig(sessionRef, snapshot.config);
-    }
-    await this.ensureSessionSubscribed(sessionRef);
+    const snapshot = await this.openThread(sessionRef);
     await this.refreshSessionCommands(sessionRef);
     return snapshot;
+  }
+
+  /** One opening per thread: whoever asks meanwhile gets the same one, and the window holds Send in that thread until it ends. */
+  private openThread(sessionRef: SessionRef): Promise<SessionSnapshot | undefined> {
+    const key = sessionKey(sessionRef);
+    const isOpen = () => this.sessionState.sessionSubscriptions.has(key);
+    const underWay = this.openings.get(key);
+    if (underWay) return underWay;
+    if (isOpen()) return this.ensureTranscriptLoaded(sessionRef).then(() => undefined);
+    const show = () => {
+      this.state = { ...this.state, openingSessions: [...this.openings.keys()] };
+      this.emit();
+    };
+    const opening = (async () => {
+      try {
+        await this.ensureTranscriptLoaded(sessionRef);
+        if (isOpen()) return undefined;
+        const snapshot = await this.driver.openSession(sessionRef);
+        this.updateSessionConfig(sessionRef, snapshot.config);
+        await this.ensureSessionSubscribed(sessionRef);
+        return snapshot;
+      } finally {
+        this.openings.delete(key);
+        show();
+      }
+    })();
+    this.openings.set(key, opening);
+    show();
+    return opening;
   }
 
   async ensureSessionSubscription(sessionRef: SessionRef): Promise<void> {

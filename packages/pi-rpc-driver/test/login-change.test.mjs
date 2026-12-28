@@ -329,3 +329,33 @@ test("a message pi refuses while he is stopping it ends as his stop, not as a fa
   assert.deepEqual(ends, ["runCancelled"]);
   fs.rmSync(dir, { recursive: true });
 });
+
+test("a thread asked for again while it is being opened gets one pi, and a failed opening can be tried again", async () => {
+  let started = 0;
+  let fails = false;
+  const client = {
+    onEvent: () => () => undefined,
+    close: () => undefined,
+    sendCommand: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return fails ? { success: false, error: "pi did not start" } : { success: true, data: { sessionId: "clicked-twice" } };
+    },
+  };
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-open-")));
+  const driver = createPiRpcDriver({
+    piBin: "/usr/local/bin/pi", agentDir: dir, sessionDir: path.join(dir, "sessions"), userDataDir: dir, labWorkspace: dir,
+    allowRealPiState: true, allowProductionUserData: true, allowRealWorkspace: true, rpcClientFactory: () => (started += 1, client),
+  });
+  const ref = { workspaceId: dir, sessionId: "clicked-twice" };
+  const openThrice = () => Promise.allSettled([1, 2, 3].map(() => driver.openSession(ref)));
+  fails = true;
+  assert.deepEqual((await openThrice()).map(({ reason }) => reason?.message), Array(3).fill("pi did not start"));
+  assert.equal(started, 1);
+  fails = false;
+  const opened = await openThrice();
+  assert.deepEqual(opened.map(({ value }) => value === opened[0].value && value?.ref.sessionId), Array(3).fill("clicked-twice"));
+  assert.equal(started, 2);
+  await driver.openSession(ref);
+  assert.equal(started, 2);
+  fs.rmSync(dir, { recursive: true });
+});

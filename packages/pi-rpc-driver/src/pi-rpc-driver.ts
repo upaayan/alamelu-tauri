@@ -97,6 +97,7 @@ function emptyQueueCounts(): Record<SessionMessageDeliveryMode, number> {
 export class PiRpcDriver implements SessionDriver {
   private readonly paths: ValidatedLabPaths;
   private readonly sessions = new Map<string, SessionRecord>();
+  private readonly opening = new Map<string, Promise<SessionSnapshot>>();
   private readonly listeners = new Map<string, Set<SessionEventListener>>();
   private readonly closingClients = new Set<Promise<void>>();
 
@@ -166,7 +167,14 @@ export class PiRpcDriver implements SessionDriver {
       this.emit(sessionRef, { type: "sessionOpened", sessionRef, timestamp: this.now(), snapshot: existing.snapshot });
       return existing.snapshot;
     }
+    // A second request waits for the first: a second pi would take the thread over in the middle of a message.
+    const key = this.key(sessionRef);
+    const opening = this.opening.get(key) ?? this.startSession(sessionRef, storedUpdatedAt).finally(() => this.opening.delete(key));
+    this.opening.set(key, opening);
+    return opening;
+  }
 
+  private async startSession(sessionRef: SessionRef, storedUpdatedAt?: string): Promise<SessionSnapshot> {
     this.assertExistingLabSessionId(sessionRef.sessionId);
     const workspacePath = this.options.allowRealWorkspace && path.isAbsolute(sessionRef.workspaceId)
       ? sessionRef.workspaceId
