@@ -43,14 +43,19 @@ Backend of this build: `f30c7a70dcf7…`.
 
 Commit `9201146` on `main`, pushed 18:59.
 
-| | Mac, 19:00 | Windows + WSL |
+| | Mac, 19:00 | Windows + WSL, 19:15 to 19:19 |
 | --- | --- | --- |
-| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | waiting: Windows is updating itself; Sudhir says when it is done |
-| Backend `main.cjs` | `f30c7a70dcf76b17...1e6eba876`, same as the tested build | |
-| Signature | valid, checked with `codesign --verify --deep --strict` | |
-| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | |
-| Login, settings and model files, before and after | `22396f495357`, `46bd4b7409c0`, `3ffed7b94fd4`: same | |
-| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-two-faults-20261228` | |
-| The new app opened on a thread he already had | thread, model line and usage line there, Send on, one pi process | |
+| Installed from | local build of the commit, then `sign-tauri-candidate.mjs` | GitHub run `52305099206`, installer sha256 `af21e5cc...a0ec3b195`, checked on the laptop before running; exit 0 |
+| Backend `main.cjs` | `f30c7a70dcf76b17...1e6eba876`, same as the tested build | the same `f30c7a70dcf76b17...1e6eba876` |
+| Signature | valid, checked with `codesign --verify --deep --strict` | not signed, as before |
+| Thread list before and after | 274, 5 archived, 12 folders, list mark `c9490c2b8f1b`: same | 6, 0 archived, 4 folders, list mark `48f30aa396ea`: same; thread files and window state unchanged by the installer |
+| Login, settings and model files, before and after | `22396f495357`, `46bd4b7409c0`, `3ffed7b94fd4`: same | `3914362e052a`, `aa2a18773830`, `9b0e5a9a0244`: same |
+| Old app kept | `/Applications/Alamelu Pi Tauri.app.before-two-faults-20261228` | `Alamelu Pi Maintenance\app-before-two-faults-20261228` |
+| The new app opened on a thread he already had | thread, model line and usage line there, Send on, one pi process | thread, "Meta · Meta Muse Spark 1.3 Contributor high", usage line, Send there; closed within 3 s, no pi left |
 
 The app was closed before, was opened in the background for the look, and was closed normally; all its processes ended. Nothing was typed or sent.
+
+**The laptop** had just finished its own Windows update (installed 19:10, build 28120.3816, no restart planned; Sudhir: "No, windows will not restart. You can proceed."). Looked at first, only reading: app closed, same threads and logins as this afternoon, pi 1.9.0, 481 GB free. Every command had its own hard limit; the relay, its window, Windows and Linux were not
+touched. The installer, the picture and the kit file are out of the bucket again; my temporary files are in WSL's trash (`alpi-temp-20261228-two-faults`).
+
+**Records:** `REBUILD-PROTECTION.md`, the global memory card on Alamelu Pi's versions replaced (`mem_32269c60dce5`), maintenance kits on the Mac, in WSL and on Windows: 32 files each, equal to the manifest; adapter check from the WSL copy: PASS, stock 0.5.3.

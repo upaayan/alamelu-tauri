@@ -1,6 +1,6 @@
 # Preserve the Alamelu Pi fixes when rebuilding or upgrading
 
-Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, the Mac from commit `9201146`, the Windows laptop still from `bce045e` (Windows was updating itself; `9201146` follows), pi 1.9.0 +
+Canonical checklist for Mac and native Windows + WSL. Last verified release: 2026-12-28, both machines from commit `9201146`, pi 1.9.0 +
 stock pi-cursor-sdk 0.5.3 (no Luna extension, no pi-ai patch). Mac: Homebrew pi. WSL: its own set with its own Node, see
 [the runbook](PI-UPGRADE-WINDOWS.md). The app uses external Pi; rebuilding Tauri does not preserve
 or repair an npm-installed extension. Keep this document, the maintenance assets,

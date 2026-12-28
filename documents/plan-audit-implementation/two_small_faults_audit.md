@@ -146,3 +146,15 @@ The before and after marks are identical. They confirm 274 threads, 5 archived, 
 The installation table, rebuild checklist and memory card `mem_fa2a4ea01403` agree on the Mac release and the pending Windows update. All 32 Mac kit files match their manifest hashes and repository copies. The installation and checklist edits await the records commit. Windows verification follows in round 2.
 
 Verdict: PASS
+
+## Deployment Verification Audit Round 2 (laptop)
+
+No findings against criteria 4 and 5. I checked the saved laptop evidence locally. I did not contact the laptop or relay, launch the app or access a login.
+
+The cached installer matches the SHA-256 checked on the laptop (`af21e5cc…a0ec3b195`). The 19:17 installation output records installer exit 0 and the prior app kept in `app-before-two-faults-20261228`. The later exit 1 in `bbna65lwf.output` belongs to the surrounding task. I compared the full installed Windows backend hash in `out.alpi179846560611512` with the installed Mac `main.cjs`. Both are `f30c7a70dcf76b17821f6fc02d3adb75e671d863574c702faecf9281e6eba876`. The installer output does not independently identify the GitHub run.
+
+The installer left the thread files and window state unchanged. Before and after the window check, the list mark was `48f30aa396ea` with 6 idle threads, 0 archived and 4 folders. All three recorded login, settings and model file hashes agree. The eight-character draft was in another thread. `window5.png` shows the existing conversation. The window inspection confirms Meta Muse Spark 1.3 Contributor, high, usage and Send. The app closed in 3 seconds with no pi left.
+
+The restart check distinguished a pending component restart from Windows Update requesting a restart, which was false. Sudhir confirmed no restart was planned. The installation record, rebuild checklist and memory card `mem_32269c60dce5` agree on `9201146`, pi 1.9.0 and stock adapter 0.5.3. All 32 Mac kit files match both the manifest and the repository. The saved Windows and WSL comparisons each report 32 files with no differences. The WSL adapter check passed its baseline. The records commit is pending.
+
+Verdict: PASS
