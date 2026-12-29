@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
+import re
 import sys
 import time
 import boto3
 
+# An interactive shell in a relay step freezes the poller on Windows until its 1800 s are over
+# (sudhir-codex-tauri/documents/DEPLOY-WINDOWS.md, "Critical relay-shell trap").
+INTERACTIVE_BASH = re.compile(r"\bbash(?:\s+-{1,2}[\w-]+)*\s+-[A-Za-z]*i[A-Za-z]*\b")
+
 def run_relay(script_body, timeout=120):
+    found = INTERACTIVE_BASH.search(script_body)
+    if found:
+        sys.exit(f"[relay] Refused, nothing sent: '{found.group(0)}' starts an interactive shell and freezes the poller for 30 minutes. "
+                 "Use 'bash -lc' or the program's full path, e.g. /home/ubuntu/.local/bin/claude-with-aws-auth.")
     s3 = boto3.client("s3", region_name="ap-south-1")
     bucket = "sudhir-windows-relay"
     run_id = f"relay_{int(time.time())}_{sys.argv[1] if len(sys.argv) > 1 else 'cmd'}"
